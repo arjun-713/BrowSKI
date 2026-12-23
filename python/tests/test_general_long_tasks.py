@@ -250,6 +250,42 @@ async def test_one_hosted_decision_follows_and_reads_several_pages(
     assert all(f"Item cost ${n}1.50" in bodies[2] for n in (1, 2, 3))
 
 
+async def test_whole_lists_are_opened_and_tabulated_without_a_local_model(
+    article_site: str, tmp_path: Path
+) -> None:
+    for name, prices in {"fish": ["9.00", "4.50", "6.00"], "birds": ["3.25"]}.items():
+        for number, price in enumerate(prices, start=1):
+            more = number < len(prices)
+            (tmp_path / f"{name}-{number}.html").write_text(
+                f"<meta charset=utf-8><title>{name.title()} | Shop</title><h1>{name}</h1>"
+                f"<p>{len(prices)} result{'s' if len(prices) > 1 else ''}</p>"
+                f"<p>Item</p><p>£{price}</p><p>Page {number} of {len(prices)}</p>"
+                + (f'<a href="{name}-{number + 1}.html">next</a>' if more else "")
+            )
+    visit: Action = {
+        "visit_pages": {
+            "stops": [f"{article_site}/fish-1.html", f"{article_site}/birds-1.html"],
+            "all_pages": True,
+            "read_pages": False,
+        }
+    }
+    columns = [{"unit": "results", "pick": "first"}, {"unit": "£", "pick": "lowest"}]
+    tabulate: Action = {"tabulate_pages": {"columns": columns, "page_contains": "-"}}
+    model = OfflineModel([visit, tabulate, visit, _done("Fish £4.50, birds £3.25")])
+    bodies: list[str] = []
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        bodies.append(request.content.decode())
+        return model(request)
+
+    result, _ = await _run(transport)
+    assert result.status is EngineStatus.COMPLETED, result.model_dump()
+    table = bodies[2]
+    assert "| Fish | 3 | 4.50 | 3 |" in table and "| Birds | 1 | 3.25 | 1 |" in table
+    assert "results (first) = 4" in table
+    assert "4 of these pages had already been opened" in bodies[3]
+
+
 async def test_a_broken_local_model_is_tried_once_and_its_reason_is_reported(
     article_site: str, tmp_path: Path
 ) -> None:

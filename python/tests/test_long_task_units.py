@@ -11,11 +11,19 @@ import pytest
 from browser_agent.engines.evidence import EvidenceLog, answer_values
 from browser_agent.engines.general_inference import InferenceMeter, classify_failure
 from browser_agent.engines.local_path import (
+    VisitPagesAction,
     _named_match,  # pyright: ignore[reportPrivateUsage]
+    _next_page,  # pyright: ignore[reportPrivateUsage]
     _shortlist,  # pyright: ignore[reportPrivateUsage]
     _Target,  # pyright: ignore[reportPrivateUsage]
 )
-from browser_agent.engines.page_values import RankValuesAction, parse_number
+from browser_agent.engines.page_lists import PageLines
+from browser_agent.engines.page_table import RecallPagesAction, TableColumn, TabulatePagesAction
+from browser_agent.engines.page_values import (
+    RankValuesAction,
+    parse_number,
+    unit_values,
+)
 from browser_agent.engines.task_clock import TaskClock
 
 
@@ -100,7 +108,7 @@ def test_evidence_stays_bounded() -> None:
         log.record_action(f"Opened {number}", None)
     report = log.report("\n".join(f"value {n}.5" for n in range(1000)))
     assert len(report) <= 40_000
-    assert len(log._pages) < 200  # pyright: ignore[reportPrivateUsage]
+    assert len(log._pages) <= 16_000_000 // 50_000  # pyright: ignore[reportPrivateUsage]
 
 
 @pytest.mark.parametrize(
@@ -137,6 +145,115 @@ async def test_meter_counts_tokens_and_clears_failure_after_recovery() -> None:
     await meter.finished(1, httpx.Response(200, json=usage))
     assert meter.failure is None
     assert (meter.input_tokens, meter.output_tokens) == (30, 4)
+
+
+def _category(name: str, results: int, page: int, pages: int, *prices: str) -> str:
+    items = "\n".join(f"Book {number}\n£{price}" for number, price in enumerate(prices))
+    of = f"\nPage {page} of {pages}\nnext" if pages > 1 else ""
+    return f"{name}\n{results} results - showing some\n{items}{of}"
+
+
+def test_table_joins_paginated_lists_and_flags_unopened_pages() -> None:
+    log = EvidenceLog()
+    site = "https://x.test/category"
+    log.record_page("https://x.test/", "All | Shop", "1000 results\n£0.01")
+    log.record_page(f"{site}/travel/", "Travel | Shop", _category("Travel", 2, 1, 1, "9.50", "7"))
+    log.record_page(
+        f"{site}/travel/index.html", "Travel | Shop", _category("Travel", 2, 1, 1, "9.50", "7")
+    )
+    first = _category("Crime", 3, 1, 2, "20.00", "30.00")
+    log.record_page(f"{site}/crime/index.html", "Crime | Shop", first)
+    action = TabulatePagesAction(
+        columns=[
+            TableColumn(unit="results", pick="first"),
+            TableColumn(unit="£", pick="lowest"),
+            TableColumn(unit="£", pick="count"),
+            TableColumn(unit="kg", pick="highest"),
+        ],
+        page_contains="/category/",
+    )
+    partial = log.tabulate(action)
+    assert "| Travel | 2 | 7 | 2 | not found | 1 |" in partial, "the same page counts once"
+    assert "| Crime | 3 | 20 | 2 | not found | only 1 of 2 opened |" in partial
+    assert "1 lists were not opened to the end" in partial
+
+    second = _category("Crime", 3, 2, 2, "1.25")
+    log.record_page(f"{site}/crime/page-2.html", "Crime | Shop - page 2", second)
+    complete = log.tabulate(action)
+    assert "| Crime | 3 | 1.25 | 3 | not found | 2 |" in complete
+    assert "results (first) = 5" in complete and "not opened to the end" not in complete
+    assert complete in log.report("Crime has 3 books from £1.25"), "the judge sees the table"
+    assert "Open the pages first" in log.tabulate(action.model_copy(update={"page_contains": "/z"}))
+
+
+def test_table_keeps_pages_with_one_shared_title_apart() -> None:
+    log = EvidenceLog()
+    for name, height in {"Ada": 160, "Bo": 171}.items():
+        log.record_page(f"https://x.test/people/{name}", "Our people", f"{name}\n{height} cm")
+    log.record_page("https://x.test/list?q=a&page=1", "Our people", "US$5")
+    log.record_page("https://x.test/list?q=a&page=2", "Our people", "US$4")
+    height = TabulatePagesAction(columns=[TableColumn(unit="cm")], page_contains="/people/")
+    table = log.tabulate(height)
+    assert "| Our people (/people/Ada) | 160 | 1 |" in table
+    assert "| Our people (/people/Bo) | 171 | 1 |" in table
+    price = TabulatePagesAction(
+        columns=[TableColumn(unit="$", pick="lowest")], page_contains="/list"
+    )
+    assert "| Our people | 4 | 2 |" in log.tabulate(price)
+
+
+@pytest.mark.parametrize("unit", ["result", "results"])
+def test_units_match_singular_and_plural(unit: str) -> None:
+    page = PageLines("https://x.test/", ["1 result", "1,020 results", "resultset 7", "3 resultado"])
+    assert [value.number for value in unit_values(page, unit)] == [1, 1020]
+
+
+def test_opened_pages_can_be_searched_and_counted_again() -> None:
+    log = EvidenceLog()
+    first = "Quotes\nby Ada\nA quote  by ADA\nBorn March 14, 1879\nin Ulm"
+    assert log.record_page("https://x.test/", "Quotes", first) is False
+    assert log.record_page("https://x.test/", "Quotes", first) is True, "already opened"
+    log.record_page("https://x.test/page/1/", "Quotes", first)
+    log.record_page("https://x.test/page/2/", "Quotes", "Quotes\nby Bo\nby Ada\nborn in 1903")
+    found = log.recall(RecallPagesAction(text="by  ada"))
+    assert found.startswith("3 lines contain “by  ada”, on 2 of the 2 different opened pages")
+    assert "- https://x.test/: 2" in found and "- https://x.test/page/2/: 1" in found
+    assert "- A quote by ADA | Born March 14, 1879 | in Ulm" in log.recall(
+        RecallPagesAction(text="march 14")
+    )
+    assert "on none of the 2 opened pages" in log.recall(RecallPagesAction(text="died"))
+    assert "3 lines contain" in log.report("3 quotes are by Ada"), "the judge sees the count"
+
+    columns = [TableColumn(unit="by Ada", pick="mentions"), TableColumn(unit="by Bo", pick="count")]
+    table = log.tabulate(TabulatePagesAction(columns=columns))
+    assert "| Quotes | 3 | not found | 2 |" in table
+
+
+def test_a_scope_never_drops_the_first_page_of_a_list() -> None:
+    log = EvidenceLog()
+    log.record_page("https://x.test/", "Quotes", "by Ada £1\nby Ada £2\nNext")
+    log.record_page("https://x.test/page/2/", "Quotes", "by Ada £3\nPrevious")
+    log.record_page("https://x.test/author/Ada", "Quotes", "Ada\nby Ada £9")
+    counted = log.recall(RecallPagesAction(text="by Ada", page_contains="/page/"))
+    assert counted.startswith("3 lines contain “by Ada”, on 2 of the 2")
+    assert "NOT counted" in counted and "https://x.test/author/Ada (1)" in counted
+    assert "NOT counted" in log.report("3 quotes"), "the judge sees what was left out"
+    ranking = log.rank(RankValuesAction(unit="£", page_contains="/page/"))
+    assert "3 values with “£” on 2 pages (total 6.00)" in ranking
+
+
+def test_next_page_stays_in_the_list_and_never_loops() -> None:
+    here = "https://x.test/list?p=1"
+    targets = [
+        _Target(0, "Next", "link", "https://ads.test/2"),
+        _Target(1, "next »", "link", "https://x.test/list?p=2#top"),
+        _Target(2, "More", "link", "https://x.test/news?p=2", "nofollow next"),
+    ]
+    assert _next_page(targets[:2], here, set()) == "https://x.test/list?p=2"
+    assert _next_page(targets, here, set()) == "https://x.test/news?p=2", "rel=next is explicit"
+    assert _next_page(targets[:2], here, {"https://x.test/list?p=2"}) is None
+    with pytest.raises(ValueError, match="at least one stop"):
+        VisitPagesAction(stops=[])
 
 
 def test_local_link_choice_is_deterministic_when_one_name_matches() -> None:

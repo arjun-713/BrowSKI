@@ -24,6 +24,12 @@ from browser_agent.engines.native_fields import (
     validate_native_date,
 )
 from browser_agent.engines.owned_tabs import OwnedTab, TabStateChanged, focus_owned_tab
+from browser_agent.engines.page_table import (
+    RECALL_PAGES_DESCRIPTION,
+    TABULATE_PAGES_DESCRIPTION,
+    RecallPagesAction,
+    TabulatePagesAction,
+)
 from browser_agent.engines.page_values import RANK_VALUES_DESCRIPTION, RankValuesAction
 from browser_agent.engines.risk import RISK_TARGET_SCRIPT, RiskTarget, classify_risk
 from browser_agent.engines.source_transfer import SourceTransfer
@@ -71,6 +77,12 @@ _SECTION_APPROVAL_STATE = """() => {
     });
     return state.length <= 1000000 ? state : null;
 }"""
+
+
+# These read the kept text of opened pages and never touch the browser.
+_PAGE_TEXT_TOOLS = frozenset({"rank_values", "tabulate_pages", "recall_pages"})
+# A whole table must survive the summarizing of older steps.
+_PAGE_TEXT_MEMORY_CHARS = 6_000
 
 
 class ActionNotifier(Protocol):
@@ -630,8 +642,8 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 # Not through the upstream executor: its 180 s action timeout would
                 # include time spent waiting for the user to approve a nested click.
                 result = await self.visit_pages(params, browser)
-            elif operation == "rank_values":
-                result = await self.rank_observed_values(params, browser)
+            elif operation in _PAGE_TEXT_TOOLS:
+                result = await self.use_page_text(operation, params, browser)
             else:
                 result = await cast(Any, super()).act(action, browser, *args, **kwargs)
             active_policy.blocked_reason = None
@@ -674,16 +686,28 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
             memory = f"Opened new tab with URL {url}" if new_tab else f"Navigated to {url}"
             return ActionResult(extracted_content=memory, long_term_memory=memory)
 
-        async def rank_observed_values(self, params: dict[str, Any], browser: Any) -> ActionResult:
+        async def use_page_text(
+            self, operation: str, params: dict[str, Any], browser: Any
+        ) -> ActionResult:
+            """Answer from the kept text of every page this task has opened."""
             log = active_policy.evidence
             if log is None:
-                return self.refuse("Ranking observed values is unavailable.")
+                return self.refuse("The text of opened pages is unavailable.")
             page = await browser.get_current_page()
             if page is not None:
                 current = await read_page_text(page)
                 log.record_page(current.url, current.title, current.text)
-            ranking = log.rank(RankValuesAction.model_validate(params))
-            return ActionResult(extracted_content=ranking, long_term_memory=ranking[:3000])
+            if operation == "tabulate_pages":
+                answer = log.tabulate(TabulatePagesAction.model_validate(params))
+            elif operation == "recall_pages":
+                answer = log.recall(RecallPagesAction.model_validate(params))
+            else:
+                answer = log.rank(RankValuesAction.model_validate(params))
+            return ActionResult(
+                extracted_content=answer,
+                long_term_memory=answer[:_PAGE_TEXT_MEMORY_CHARS],
+                include_extracted_content_only_once=len(answer) > _PAGE_TEXT_MEMORY_CHARS,
+            )
 
         async def visit_pages(self, params: dict[str, Any], browser: Any) -> ActionResult:
             runner = active_policy.local_path
@@ -798,7 +822,14 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 return f"Comparing all “{params.get('unit', '')}” values"
             if operation == "visit_pages":
                 count = len(params.get("stops", []))
+                if params.get("all_pages"):
+                    lists = f"{count} lists" if count > 1 else "this list"
+                    return f"Visiting every page of {lists}"
                 return f"Visiting {count} page{'' if count == 1 else 's'} in one go"
+            if operation == "tabulate_pages":
+                return "Compiling a table from the opened pages"
+            if operation == "recall_pages":
+                return _bounded_label(f"Looking up “{params.get('text', '')}” in the opened pages")
             return {
                 "extract": "Read the page",
                 "done": "Prepared the answer",
@@ -832,6 +863,18 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
             @cast(Any, tools.registry.action)(RANK_VALUES_DESCRIPTION, param_model=RankValuesAction)
             async def rank_values(params: RankValuesAction) -> ActionResult:
                 raise RuntimeError("rank_values is dispatched by the General action policy.")
+
+            @cast(Any, tools.registry.action)(
+                TABULATE_PAGES_DESCRIPTION, param_model=TabulatePagesAction
+            )
+            async def tabulate_pages(params: TabulatePagesAction) -> ActionResult:
+                raise RuntimeError("tabulate_pages is dispatched by the General action policy.")
+
+            @cast(Any, tools.registry.action)(
+                RECALL_PAGES_DESCRIPTION, param_model=RecallPagesAction
+            )
+            async def recall_pages(params: RecallPagesAction) -> ActionResult:
+                raise RuntimeError("recall_pages is dispatched by the General action policy.")
 
         if active_policy.local_path is not None:
 

@@ -78,10 +78,14 @@ You are working in the user's own Chrome window, signed in as the user.
   the summary or total beside the buy button), or say it could not be confirmed.
 - For the cheapest, highest, above/below, how many or total over many items, open every
   page of the list and then use rank_values; never compare long lists by eye.
-- For work with many items or pages, keep results in a file (for example
-  results.md): add the exact values and page address right after reading each item,
-  and read the file back before finishing. Earlier steps are summarized over time,
-  so do not rely on remembering exact values.
+- The text of every page you open is kept. For the same facts about many pages or
+  categories, open them all with visit_pages (all_pages for paginated lists), then
+  build the whole table with tabulate_pages. To re-read a fact, or to count how many
+  items name something, use recall_pages.
+  Never open pages again for that, and do not rely on remembering exact values,
+  because earlier steps are summarized over time.
+- For notes that are not on a page, such as decisions or partial answers, keep a file
+  (for example results.md) and read it back before finishing.
 - If an action does not change the page, do not repeat it: try a different
   element, scroll, or read the page instead.
 - Do not finish early. Before reporting failure, try an alternative for every
@@ -130,11 +134,7 @@ class GeneralRun:
         self.clock = TaskClock(config.timeout_seconds)
         self.evidence_log = EvidenceLog()
         self.meter = InferenceMeter(config.max_calls, self.emit)
-        self.local_path = (
-            LocalPathRunner(local_provider, self.evidence_log.record_page)
-            if local_provider is not None
-            else None
-        )
+        self.local_path = LocalPathRunner(local_provider, self.evidence_log.record_page)
         self.policy = InteractionPolicy(
             goal=goal,
             approve=self._approve if callbacks.approve_action is not None else None,
@@ -514,8 +514,7 @@ class GeneralRun:
                 self.verdict_reason = f"General {self.failure_phase} failed: {cause}."
                 await self.emit("provider_failed" if failure else "browser_failed")
             finally:
-                if self.local_path is not None:
-                    await self.local_path.aclose()
+                await self.local_path.aclose()
 
     async def result(self) -> EngineResult:
         completed = self.status is EngineStatus.COMPLETED
@@ -537,7 +536,7 @@ class GeneralRun:
             generative_calls=self.meter.calls,
             input_tokens=self.meter.input_tokens,
             output_tokens=self.meter.output_tokens,
-            local_decisions=self.local_path.decisions if self.local_path is not None else 0,
+            local_decisions=self.local_path.decisions,
             provider_errors=self.meter.errors,
             recovery_count=self.recoveries,
             decision_latencies_ms=self.meter.latencies,

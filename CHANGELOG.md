@@ -5,6 +5,18 @@ This file records user-visible changes. BROWSKI is currently preparing version
 
 ## 0.1.0 — Unreleased
 
+- General tasks can run for hours: larger bounded budgets, up to two correction
+  rounds after a rejected answer, provider-outage back-off, 30-minute approvals and
+  no idle sleep on macOS (ADR-033).
+- One model call can now visit up to 25 pages or whole paginated lists, with local Laya
+  choosing between similar links. Tables, counts, totals and highest/lowest values come
+  from the kept page text by code instead of the model's memory.
+- Side panel 0.4.3: the answer leads when a task ends, answers render as real
+  Markdown, long logs are counted and timed correctly, results survive closing the
+  panel, and the toolbar icon flags approvals and finished tasks.
+- Fixed approvals that the panel disabled after one minute while the agent still
+  waited, and answers over 4,000 characters that disconnected the panel.
+- Added macOS support to the source installer, native host and doctor.
 - Added a WXT/React Manifest V3 side panel with task controls, structured
   action traces, settings and explicit high-risk confirmations.
 - Added authenticated Native Messaging and a bounded owned-tab debugger proxy

@@ -12,6 +12,8 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from browser_agent.engines.page_lists import PageLines, pages_in_scope
+
 _NUMBER = "\\d(?:[\\d.,\u00a0\u2009\u202f]*\\d)?"
 _CONTEXT_LINES = 3
 _CONTEXT_CHARS = 200
@@ -38,13 +40,7 @@ class RankValuesAction(BaseModel):
 
 
 @dataclass(frozen=True)
-class PageLines:
-    url: str
-    lines: list[str]
-
-
-@dataclass(frozen=True)
-class _Value:
+class PageValue:
     number: float
     context: str
 
@@ -66,7 +62,25 @@ def parse_number(text: str) -> float | None:
         return None
 
 
-def _values(page: PageLines, pattern: re.Pattern[str]) -> Iterable[_Value]:
+def _unit_pattern(unit: str) -> re.Pattern[str]:
+    unit = unit.strip()
+    # "km" must be a whole word, but "$" also counts in "US$12".
+    start = r"(?<!\w)" if unit[:1].isalnum() else ""
+    # Pages write "1 result" and "20 results", whichever form was asked for.
+    plural = "s?" if unit[-1:].isalpha() else ""
+    if plural and len(unit) > 3 and unit.casefold().endswith("s"):
+        unit = unit[:-1]
+    unit = re.escape(unit)
+    return re.compile(
+        rf"{start}{unit}{plural}[\s:]*(?P<after>{_NUMBER})"
+        rf"|(?<![\w.,])(?P<before>{_NUMBER})\s*{unit}{plural}(?!\w)",
+        re.IGNORECASE,
+    )
+
+
+def unit_values(page: PageLines, unit: str) -> Iterable[PageValue]:
+    """Every number next to the unit, in page order."""
+    pattern = _unit_pattern(unit)
     for position, line in enumerate(page.lines):
         for match in pattern.finditer(line):
             number = parse_number(match["before"] or match["after"])
@@ -74,26 +88,18 @@ def _values(page: PageLines, pattern: re.Pattern[str]) -> Iterable[_Value]:
                 # The name of an item normally precedes its value.
                 nearby = page.lines[max(0, position - _CONTEXT_LINES) : position]
                 context = " | ".join([*nearby, line[: _CONTEXT_CHARS // 2]])[-_CONTEXT_CHARS:]
-                yield _Value(number, context)
+                yield PageValue(number, context)
 
 
-def _listing(title: str, values: list[_Value]) -> list[str]:
+def _listing(title: str, values: list[PageValue]) -> list[str]:
     return [title, *(f"- {value.number:g} — {value.context}" for value in values)]
 
 
 def rank_values(action: RankValuesAction, pages: Iterable[PageLines]) -> str:
-    unit = re.escape(action.unit.strip())
-    pattern = re.compile(
-        rf"(?<!\w){unit}[\s:]*(?P<after>{_NUMBER})"
-        rf"|(?<![\w.,])(?P<before>{_NUMBER})\s*{unit}s?(?!\w)",
-        re.IGNORECASE,
-    )
     counted: list[str] = []
-    found: list[_Value] = []
-    for page in pages:
-        if action.page_contains.casefold() not in page.url.casefold():
-            continue
-        values = list(_values(page, pattern))
+    found: list[PageValue] = []
+    for page in pages_in_scope(pages, action.page_contains)[0]:
+        values = list(unit_values(page, action.unit))
         if values:
             counted.append(f"- {page.url}: {len(values)}")
             found.extend(values)

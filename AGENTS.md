@@ -121,6 +121,14 @@ APIs/events, never by linking agent internals.** Full rationale:
   its extension half is `extension/src/agent-relay.ts`. Keep the relay policy
   (no cookies/storage/browser/Fetch domains, starting tab never closed) mirrored
   in both files. `engines/risk.py` decides which General actions need approval.
+  `engines/general_run.py` owns one long General task (ADR-033): review and recovery
+  rounds, outage back-off and evidence. `general_inference.py` counts model calls,
+  `general_completion.py` judges, `evidence.py` keeps observed page text,
+  `local_path.py` visits several pages per hosted call (Laya only breaks ties between
+  links), `task_clock.py` excludes waiting. `page_lists.py`, `page_table.py` and
+  `page_values.py` count, tabulate and rank kept page text in code; pages of one list
+  must always be counted together.
+  An approval must carry its real deadline (`expiresAt`) to the panel.
 - `python/src/browser_agent/providers/` — authoritative outbound privacy gates.
 - `python/src/browser_agent/persistence/` — encrypted checkpoints, safe run
   metadata, aggregate counters and retention.

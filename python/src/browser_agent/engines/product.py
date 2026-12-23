@@ -42,7 +42,7 @@ def preflight_general(config: BrowskiConfig) -> str:
 
 
 def _local_navigation_provider(config: BrowskiConfig) -> FastDecisionProvider | None:
-    """Laya for General's visit_pages tool, or None when it is off or not installed.
+    """Laya to choose between similar links in visit_pages; None when off or not installed.
 
     The model process starts on first use, so tasks that never follow links pay nothing.
     """

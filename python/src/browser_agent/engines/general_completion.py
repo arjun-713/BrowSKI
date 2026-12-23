@@ -21,8 +21,12 @@ JUDGE_EVIDENCE_CRITERIA = (
     "below, the verdict must be false. Values the task asks the agent to calculate "
     "must follow correctly from traced values. A claim that something is the cheapest, "
     "most expensive, highest or lowest, or a count or total, over more than about ten "
-    "items must agree with a ranking computed by code in the source trace; when no such "
-    "ranking covers it, the verdict must be false and the reason must ask for rank_values."
+    "items must agree with a ranking, table or text count computed by code in the source "
+    "trace; when none covers it, the verdict must be false and the reason must ask for "
+    "rank_values (numbers), tabulate_pages (facts per page) or recall_pages (how many lines "
+    "name something). A table row marked as not fully "
+    "opened proves nothing, and neither does a count that names left-out pages the question "
+    "covers."
 )
 
 FINAL_REPORT_REQUEST = (

@@ -12,9 +12,10 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Protocol, cast
+from typing import Any, Protocol, Self, cast
+from urllib.parse import urldefrag, urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from browser_agent.engines.browser_use_runtime import is_http_url
 from browser_agent.engines.fast_contract import (
@@ -27,7 +28,10 @@ from browser_agent.engines.fast_contract import (
 
 logger = logging.getLogger(__name__)
 
-MAX_STOPS = 12
+MAX_STOPS = 25
+_MAX_PAGES = 80
+# One step may not hold the task for longer; the result says where to continue.
+_VISIT_SECONDS = 90.0
 _MAX_CANDIDATES = 120
 _MAX_TEXT_CHARS = 50_000
 _MAX_PAGE_TEXT_CHARS = 12_000
@@ -36,15 +40,18 @@ _SETTLE_SECONDS = 6.0
 _SELECTOR = "a[href],button,[role=button],[role=link],[role=tab],[role=menuitem]"
 
 VISIT_PAGES_DESCRIPTION = (
-    "Visit up to 12 pages in one step and get the text of all of them at once. This is the "
+    "Visit up to 25 pages in one step and get the text of all of them at once. This is the "
     "fastest and cheapest way to go through pagination, a list of links or several known "
     "addresses, so use it instead of clicking or navigating page by page. Each stop is "
     "either the visible text of a link or button on the page reached so far, or a full "
     'http(s) address. Examples: ["Mystery", "next", "next"] or ["https://a.example/1", '
     '"https://a.example/2"]. The current page is included in the text. The text is shown '
-    "once, so record what you need immediately. It stops and says so when a link is "
-    "missing or a click changes nothing. Not for typing, choosing options, submitting or "
-    "buying."
+    "once but kept: use tabulate_pages, rank_values or recall_pages for it afterwards and "
+    "never visit a page twice to re-read it. all_pages also opens every following page of "
+    "each stop (its next links) to the end of the list; without stops it does so for the "
+    "current page. Set read_pages to false when code will read the pages. It stops and "
+    "says so when a link is missing or a click changes nothing. Not for typing, choosing "
+    "options, submitting or buying."
 )
 
 _LIST_TARGETS = """() => {
@@ -53,7 +60,7 @@ _LIST_TARGETS = """() => {
     return JSON.stringify(Array.from(document.querySelectorAll('%s')).slice(0, 3000)
         .map((e, position) => ({position, label: label(e).slice(0, 200),
             role: e.getAttribute('role') || (e.tagName === 'A' ? 'link' : 'button'),
-            href: e.href || '',
+            href: e.href || '', rel: e.rel || '',
             usable: e.getClientRects().length > 0 && !e.disabled &&
                 getComputedStyle(e).visibility !== 'hidden'}))
         .filter(e => e.usable && e.label));
@@ -66,11 +73,20 @@ _READ_PAGE = """() => JSON.stringify({url: location.href, title: document.title,
 class VisitPagesAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
     stops: list[str] = Field(
-        min_length=1,
+        default_factory=list[str],
         max_length=MAX_STOPS,
         description="Link texts or full addresses, in order.",
     )
     read_pages: bool = Field(default=True, description="Return the text of every page reached.")
+    all_pages: bool = Field(
+        default=False, description="Also open every next page of each stop's list."
+    )
+
+    @model_validator(mode="after")
+    def has_somewhere_to_go(self) -> Self:
+        if not self.stops and not self.all_pages:
+            raise ValueError("Give at least one stop, or set all_pages for the current list.")
+        return self
 
 
 class PageText(BaseModel):
@@ -95,6 +111,7 @@ class _Target:
     label: str
     role: str
     href: str
+    rel: str = ""
 
 
 class PathActions(Protocol):
@@ -111,7 +128,7 @@ class _Arrival:
     page: PageText
 
 
-RecordPage = Callable[[str, str, str], None]
+RecordPage = Callable[[str, str, str], bool]
 
 
 async def read_page_text(page: Any) -> PageText:
@@ -155,40 +172,120 @@ def _shortlist(description: str, targets: list[_Target]) -> list[_Target]:
     return sorted(ranked[:_MAX_CANDIDATES], key=lambda target: target.position)
 
 
+_NEXT_NAMES = (["next"], ["next", "page"], ["older", "posts"])
+
+
+def _next_page(targets: list[_Target], current: str, visited: set[str]) -> str | None:
+    """Address of the following page of a list, or None at its end."""
+    marked = [target for target in targets if "next" in target.rel.casefold().split()]
+    named = [target for target in targets if _word_list(target.label) in _NEXT_NAMES]
+    for target in marked or named:
+        address = urldefrag(target.href).url
+        same_site = urlsplit(address).netloc == urlsplit(current).netloc
+        if is_http_url(address) and same_site and address not in visited:
+            return address
+    return None
+
+
+class _Visit:
+    """Pages reached by one visit_pages action, within its page and time limits."""
+
+    def __init__(self) -> None:
+        self.pages: list[PageText] = []
+        self.lines: list[str] = []
+        self.addresses: set[str] = set()
+        self.reopened = 0
+        self._deadline = asyncio.get_running_loop().time() + _VISIT_SECONDS
+
+    def add(self, page: PageText, known: bool) -> None:
+        self.pages.append(page)
+        self.addresses.add(urldefrag(page.url).url)
+        self.reopened += known
+
+    @property
+    def limit(self) -> str | None:
+        if len(self.pages) >= _MAX_PAGES:
+            return f"the limit of {_MAX_PAGES} pages per step was reached"
+        if asyncio.get_running_loop().time() >= self._deadline:
+            return "the time for one step is used"
+        return None
+
+
 class LocalPathRunner:
-    def __init__(self, provider: FastDecisionProvider, record_page: RecordPage) -> None:
+    def __init__(self, provider: FastDecisionProvider | None, record_page: RecordPage) -> None:
         self._provider = provider
         self._record_page = record_page
         self._model_failed = False
         self.decisions = 0
 
     async def aclose(self) -> None:
-        await self._provider.aclose()
+        if self._provider is not None:
+            await self._provider.aclose()
 
     async def run(self, action: VisitPagesAction, browser: Any, actions: PathActions) -> PathResult:
-        lines: list[str] = []
-        texts: list[str] = []
-        page_limit = min(_MAX_PAGE_TEXT_CHARS, _MAX_TEXT_CHARS // (len(action.stops) + 1))
-        before = await self._settled(browser, None)
-        if action.read_pages and is_http_url(before.url):
-            texts.append(_page_block(before, page_limit))
-        error: str | None = None
-        for stop in action.stops:
-            arrived, error = await self._go(stop, before, browser, actions)
+        visit = _Visit()
+        start = await self._settled(browser, None)
+        if is_http_url(start.url):
+            self._record_page(start.url, start.title, start.text)
+            visit.add(start, known=False)
+        current, error = start, None
+        if action.all_pages and not action.stops:
+            current, error = await self._follow_list(start, visit, browser, actions)
+        for number, stop in enumerate(action.stops):
+            if visit.limit is not None:
+                error = f"{visit.limit}; continue with these stops: {action.stops[number:]}"
+                break
+            arrived, error = await self._go(stop, current, browser, actions)
             if arrived is None:
                 break
-            lines.append(f"{len(lines) + 1}. “{arrived.name}” opened {arrived.page.url}")
-            before = arrived.page
-            if action.read_pages:
-                texts.append(_page_block(before, page_limit))
+            current = arrived.page
+            visit.add(current, self._record_page(current.url, current.title, current.text))
+            visit.lines.append(f"{number + 1}. “{arrived.name}” opened {current.url}")
+            if action.all_pages:
+                current, error = await self._follow_list(current, visit, browser, actions)
+                if error is not None:
+                    break
+        return self._result(action, visit, error)
+
+    async def _follow_list(
+        self, page: PageText, visit: _Visit, browser: Any, actions: PathActions
+    ) -> tuple[PageText, str | None]:
+        """Open the following pages of a list; an error names the page to continue from."""
+        followed = 0
+        while True:
+            address = _next_page(await _list_targets(browser), page.url, visit.addresses)
+            if address is None:
+                break
+            error = visit.limit or await actions.open(address)
+            if error is not None:
+                return page, f"{error}; continue this list from {address}"
+            page = await self._settled(browser, None)
+            visit.add(page, self._record_page(page.url, page.title, page.text))
+            visit.addresses.add(address)
+            followed += 1
+        if followed:
+            visit.lines.append(f"   and its {followed} following pages, to the last: {page.url}")
+        return page, None
+
+    @staticmethod
+    def _result(action: VisitPagesAction, visit: _Visit, error: str | None) -> PathResult:
+        lines = list(visit.lines)
+        visited = len(visit.pages) - 1
         if error is not None:
             lines.append(f"Stopped: {error}")
-        visited = len(lines) - (error is not None)
+        if visit.reopened:
+            lines.append(
+                f"{visit.reopened} of these pages had already been opened in this task. Their "
+                "text is kept: use tabulate_pages, rank_values or recall_pages instead of "
+                "visiting them again."
+            )
+        limit = min(_MAX_PAGE_TEXT_CHARS, _MAX_TEXT_CHARS // max(1, len(visit.pages)))
+        texts = [_page_block(page, limit) for page in visit.pages] if action.read_pages else []
         return PathResult(
-            summary="\n".join(lines),
+            summary="\n".join(lines) or "The list has no further page.",
             page_text="\n\n".join(texts),
             visited=visited,
-            error=None if visited else error,
+            error=None if visited > 0 else error,
         )
 
     async def _go(
@@ -235,7 +332,6 @@ class LocalPathRunner:
                 )
                 stable = last is not None and last == current and current.ready != "loading"
                 if (changed and stable) or expired:
-                    self._record_page(current.url, current.title, current.text)
                     return current
             elif expired:
                 raise RuntimeError("The page could not be read after a click.")
@@ -243,14 +339,9 @@ class LocalPathRunner:
             await asyncio.sleep(_SETTLE_POLL_SECONDS)
 
     async def _choose(self, description: str, page: PageText, browser: Any) -> _Target | None:
-        current = await browser.get_current_page()
-        raw = json.loads(await current.evaluate(_LIST_TARGETS % _SELECTOR))
-        targets = [
-            _Target(int(item["position"]), item["label"], item["role"], item["href"])
-            for item in cast(list[dict[str, Any]], raw)
-        ]
+        targets = await _list_targets(browser)
         named = _named_match(description, targets)
-        if named is not None or not targets or self._model_failed:
+        if named is not None or not targets or self._provider is None or self._model_failed:
             return named
         shortlist = {f"n{target.position}": target for target in _shortlist(description, targets)}
         observation = FastObservation(
@@ -286,6 +377,15 @@ class LocalPathRunner:
         # must also share a word with the request before it may act.
         described = _words(description)
         return chosen if described & (_words(chosen.label) | _words(chosen.href)) else None
+
+
+async def _list_targets(browser: Any) -> list[_Target]:
+    page = await browser.get_current_page()
+    raw = json.loads(await page.evaluate(_LIST_TARGETS % _SELECTOR))
+    return [
+        _Target(int(item["position"]), item["label"], item["role"], item["href"], item["rel"])
+        for item in cast(list[dict[str, Any]], raw)
+    ]
 
 
 def _page_block(page: PageText, limit: int) -> str:

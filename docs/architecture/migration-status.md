@@ -38,7 +38,7 @@ inference stays off. No hosted fallback or live Jev request has been made.
 | 7 Stagnation            | `1085895`      | Unrelated body-text changes do not count as structural progress                  |
 | 7 Form workflow         | `526669b`      | One approved named transition, one invocation, exact fresh receipt               |
 | 7 Owned tabs            | `5b6113d`      | Native popup, full target identity, verified focus, bounded races                |
-| 7 Panel agent (ADR-032) | Uncommitted    | General in user tabs via CDP relay, risk approvals, judge, redesigned panel      |
+| 7 Panel agent (ADR-032) | Committed      | General in user tabs via CDP relay, risk approvals, judge, redesigned panel      |
 | 7 Broader workflows     | Pending        | Source-to-field provenance, richer goal checks, auth/session coverage            |
 | 8 Cleanup               | Pending        | Retain Legacy until replacement behavior and evaluation gates pass               |
 
@@ -201,7 +201,6 @@ Reuse the cross-page suite/HTTP fixture. Broader authentication/session state,
 generic goal coverage, fresh unseen evaluations and Legacy replacement remain
 open. Keep the overall migration goal active; do not claim production readiness.
 
-
 ## Legacy reliability follow-up — 2026-10-22
 
 The previous committed migration phase is `5b6113d` (owned-tab navigation).
@@ -241,8 +240,38 @@ reload, restart, approval and controls pass. Native port repair: `67504fc`.
 The user's installed service is currently stopped according to the authenticated
 doctor probe; packaged fixture success is not installed-Chrome acceptance.
 
+## Long-running General tasks and panel work (ADR-033) — 2026-12-23
 
-## Side-panel agent in the user's tabs (ADR-032) — 2026-10-22, uncommitted
+Branch `feat/long-running-agent`, on an Apple M5 Mac (16 GB). Commits: `90a0c20` macOS
+support, `42e7767` long General tasks, `4393cbb` panel 0.4.2, `7a8d2ca` unambiguous
+links and failure reasons, and the panel 0.4.3 approval deadline fix. The page-text
+tools (`tabulate_pages`, `recall_pages`) follow in the commit that adds this section.
+
+Live results through the packaged panel, native host, relay and `gpt-6-luna`.
+Development tasks, not an unseen benchmark; answers were checked against the sites.
+
+| Task                                    | Result                              | Calls | Tokens | Time          |
+| --------------------------------------- | ----------------------------------- | ----- | ------ | ------------- |
+| 50 categories, before page-text tools   | 7 rows, reported incomplete         | 37    | 709k   | 7m 2s         |
+| 50 categories, after                    | 2 of 2 runs correct (50 of 50 rows) | 5     | 101k   | 1m 51s–2m 23s |
+| Count one author's quotes over 10 pages | 3 of 3 runs correct                 | 4–7   | 46–79k | 24–39s        |
+| Order form with one approval            | correct                             | 6     | 55k    | 25s           |
+| 5 countries from their Wikipedia pages  | correct                             | 3     | 58k    | 26s           |
+| 7 PyPI releases, newest first           | correct                             | 3     | 47k    | 23s           |
+
+One false success was observed during this work (7 of 10 quotes, verified) and fixed
+by counting whole lists together. Checks: Python suite with only the four Legacy
+failures below; all packaged Chromium suites, including local Laya, pass.
+
+Open:
+
+- Four Legacy browser tests fail on macOS, and four Rust Legacy `act_m3` tests with
+  them: typing and select handling. General and Fast do not use that code.
+- `test_transfer_uses_owned_source_and_actual_field_receipt[laya]` fails here.
+- A service restart ends a running task. Sites behind sign-in, CAPTCHAs or heavy
+  bot protection were not measured.
+
+## Side-panel agent in the user's tabs (ADR-032) — 2026-10-22
 
 User decisions: General/OpenAI is the panel default (paid calls per task),
 model-authored text is allowed, only risky actions need approval, the agent
