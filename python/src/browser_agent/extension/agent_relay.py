@@ -36,6 +36,8 @@ MAX_LEASED_TABS = 12
 _REFUSED_DOMAINS = ("Browser.", "Storage.", "SystemInfo.", "Tracing.", "IO.", "Fetch.")
 _REFUSED_METHODS = frozenset(
     {
+        # Uploads hand the attached file's bytes to the page; local paths stay unreachable.
+        "DOM.setFileInputFiles",
         "Network.getCookies",
         "Network.getAllCookies",
         "Network.setCookie",

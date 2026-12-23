@@ -76,6 +76,9 @@ _APPROVAL_VERBS = {
 
 
 def _approval_question(action: str, target: str) -> str:
+    if action == "upload":
+        name, _, website = target.rpartition(" to ")
+        return f"Upload “{name}” to {website}"
     verb = _APPROVAL_VERBS.get(action) or action.replace("_", " ").capitalize()
     return f"{verb} “{' '.join(target.split())}”"
 

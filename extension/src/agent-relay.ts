@@ -22,6 +22,8 @@ const REFUSED_DOMAINS = [
   "Fetch.",
 ];
 const REFUSED_METHODS = new Set([
+  // Uploads hand the attached file's bytes to the page; local paths stay unreachable.
+  "DOM.setFileInputFiles",
   "Network.getCookies",
   "Network.getAllCookies",
   "Network.setCookie",

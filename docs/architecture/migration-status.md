@@ -20,6 +20,24 @@ confirmed reuse of the existing key. Four requests were used across the initial
 General and product gates; none in subsequent reliability slices. Routine paid
 inference stays off. No hosted fallback or live Jev request has been made.
 
+## In progress: configuration, attachments, uploads, delayed checks (2026-12-23)
+
+- **Configuration: done** (`option_scan.py`, `product_options.py`). Live with gpt-6-luna on
+  Apple India (iPhone, MacBook Pro) and Samsung India: one run each, all three verified.
+- **Attachments and uploads: engine only** (`attachments.py`, `file_upload.py`,
+  `task_context.py`). `execute_managed_task(context=TaskContext(attachments=...))` works in
+  headless Chrome tests. The relay refuses `DOM.setFileInputFiles`; the page receives bytes.
+  Not tried live or through the relay.
+- **Remaining for attachments:** send files from the panel in chunks (new
+  `runtime.attachment.chunk` message, `attachments` IDs on `runtime.task.submit`), keep them
+  in an owner-only folder deleted after the task, and let the composer accept PDFs, images
+  and documents for General.
+- **Not started: delayed and repeating checks.** Plan: a model tool plus a bounded service
+  scheduler that leases the original tab in the background, a list with Cancel in the panel,
+  and a notification on the user's current tab.
+- **Also remaining:** ADR-034, AGENTS ownership lines, configuration docs, packaged-browser
+  tests and the full Python suite for these changes.
+
 ## Completed slices and remaining phases
 
 | Slice                   | Commit / state | Verified scope                                                                   |

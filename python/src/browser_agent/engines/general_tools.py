@@ -10,8 +10,20 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from pydantic import BaseModel
 
+from browser_agent.engines.attachments import (
+    READ_ATTACHMENT_DESCRIPTION,
+    AttachmentError,
+    Attachments,
+    ReadAttachmentAction,
+)
 from browser_agent.engines.browser_use_runtime import is_http_url, read_page_evidence
 from browser_agent.engines.evidence import EvidenceLog
+from browser_agent.engines.file_upload import (
+    UPLOAD_ATTACHMENT_DESCRIPTION,
+    UploadAttachmentAction,
+    UploadError,
+    upload_file,
+)
 from browser_agent.engines.lifecycle import ActionApproval, ApprovalHandler
 from browser_agent.engines.local_path import (
     VISIT_PAGES_DESCRIPTION,
@@ -89,7 +101,7 @@ _SECTION_APPROVAL_STATE = """() => {
 
 # These read the kept text of opened pages and never touch the browser.
 _PAGE_TEXT_TOOLS = frozenset({"rank_values", "tabulate_pages", "recall_pages"})
-_PAGE_CHANGING_TOOLS = frozenset({"product_options", "visit_pages"})
+_PAGE_CHANGING_TOOLS = frozenset({"product_options", "upload_attachment", "visit_pages"})
 # A whole table must survive the summarizing of older steps.
 _PAGE_TEXT_MEMORY_CHARS = 6_000
 
@@ -125,6 +137,9 @@ class InteractionPolicy:
     local_path: LocalPathRunner | None = None
     declined: bool = False
     evidence: EvidenceLog | None = None
+    attachments: Attachments | None = None
+    # (file, website) pairs the user already approved in this task.
+    approved_uploads: set[tuple[str, str]] = field(default_factory=set[tuple[str, str]])
 
     def repeats_without_progress(self, signature: str) -> bool:
         """Stagnation guard: the same action on the same unchanged page (principle 9)."""
@@ -269,6 +284,11 @@ def _dispatched_tools(policy: InteractionPolicy) -> list[tuple[str, str, type[Ba
             ("rank_values", RANK_VALUES_DESCRIPTION, RankValuesAction),
             ("tabulate_pages", TABULATE_PAGES_DESCRIPTION, TabulatePagesAction),
             ("recall_pages", RECALL_PAGES_DESCRIPTION, RecallPagesAction),
+        ]
+    if policy.attachments is not None:
+        offered += [
+            ("read_attachment", READ_ATTACHMENT_DESCRIPTION, ReadAttachmentAction),
+            ("upload_attachment", UPLOAD_ATTACHMENT_DESCRIPTION, UploadAttachmentAction),
         ]
     if policy.local_path is not None:
         offered.append(("visit_pages", VISIT_PAGES_DESCRIPTION, VisitPagesAction))
@@ -683,6 +703,10 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 result = await self.visit_pages(params, browser)
             elif operation == "product_options":
                 result = await self.product_options(params, browser)
+            elif operation == "read_attachment":
+                result = await self.read_attachment(params)
+            elif operation == "upload_attachment":
+                result = await self.upload_attachment(params, browser)
             elif operation in _PAGE_TEXT_TOOLS:
                 result = await self.use_page_text(operation, params, browser)
             else:
@@ -774,6 +798,66 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 long_term_memory=chosen.record,
                 include_extracted_content_only_once=True,
             )
+
+        async def read_attachment(self, params: dict[str, Any]) -> ActionResult:
+            if active_policy.attachments is None:
+                return self.refuse("No file is attached to this task.")
+            try:
+                part = await active_policy.attachments.read(
+                    ReadAttachmentAction.model_validate(params)
+                )
+            except (AttachmentError, TimeoutError) as error:
+                return ActionResult(error=str(error) or "The file took too long to read.")
+            return ActionResult(
+                extracted_content=part.text,
+                long_term_memory=part.text[:_PAGE_TEXT_MEMORY_CHARS],
+                include_extracted_content_only_once=len(part.text) > _PAGE_TEXT_MEMORY_CHARS,
+                images=[image.for_model() for image in part.images] or None,
+            )
+
+        async def upload_attachment(self, params: dict[str, Any], browser: Any) -> ActionResult:
+            """Send one attached file to the current website, approved once per website."""
+            from urllib.parse import urlsplit
+
+            request = UploadAttachmentAction.model_validate(params)
+            if active_policy.attachments is None:
+                return self.refuse("No file is attached to this task.")
+            try:
+                path = active_policy.attachments.find(request.file)
+            except AttachmentError as error:
+                return ActionResult(error=str(error))
+            page = await browser.get_current_page()
+            address = str(await page.get_url()) if page is not None else ""
+            if not is_http_url(address):
+                return self.refuse("Files can only be uploaded to an open web page.")
+            host = urlsplit(address).hostname or address
+            if (path.name, host) not in active_policy.approved_uploads:
+                reason = "Sending your file to this website"
+                if active_policy.approve is None:
+                    return self.refuse(f"Approval is required: {reason}.")
+                if not await active_policy.approve(
+                    ActionApproval(action="upload", target=f"{path.name} to {host}", reason=reason)
+                ):
+                    active_policy.declined = True
+                    return self.refuse(f"The user declined to upload “{path.name}” to {host}.")
+                active_policy.approved_uploads.add((path.name, host))
+                current = await browser.get_current_page()
+                if current is None or str(await current.get_url()) != address:
+                    return self.refuse(
+                        "The page changed during approval; observe the page again.",
+                        phase="freshness",
+                    )
+
+            async def click() -> str | None:
+                model = cast(Any, self.registry.create_action_model())
+                action = model.model_validate({"click": {"index": request.index}})
+                return (await self.act_general(action, browser)).error
+
+            try:
+                done = await upload_file(browser, path, request.index, click)
+            except (UploadError, TimeoutError) as error:
+                return ActionResult(error=str(error) or "The page did not respond in time.")
+            return ActionResult(extracted_content=done, long_term_memory=done)
 
         async def visit_pages(self, params: dict[str, Any], browser: Any) -> ActionResult:
             runner = active_policy.local_path
@@ -897,6 +981,10 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 if not choices:
                     return "Reading the product options"
                 return _bounded_label(f"Choosing {', '.join(choices)}")
+            if operation == "read_attachment":
+                return _bounded_label(f"Reading “{params.get('file', '')}”")
+            if operation == "upload_attachment":
+                return _bounded_label(f"Uploading “{params.get('file', '')}”")
             if operation == "tabulate_pages":
                 return "Compiling a table from the opened pages"
             if operation == "recall_pages":

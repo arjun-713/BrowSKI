@@ -29,6 +29,13 @@ JUDGE_EVIDENCE_CRITERIA = (
     "covers."
 )
 
+JUDGE_ATTACHMENT_CRITERIA = (
+    "The user attached files to this task. Their text appears in the source trace as an "
+    "attached file, and the last images you see are attached pictures the agent looked at, "
+    "so check statements about them against those. A file counts as uploaded only if the "
+    "executed actions contain the upload."
+)
+
 FINAL_REPORT_REQUEST = (
     "The working budget for this task is used up. Finish now with the done action. Give "
     "everything established so far that answers the original request, then say exactly "

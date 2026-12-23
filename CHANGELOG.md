@@ -11,6 +11,11 @@ This file records user-visible changes. BROWSKI is currently preparing version
 - One model call can now visit up to 25 pages or whole paginated lists, with local Laya
   choosing between similar links. Tables, counts, totals and highest/lowest values come
   from the kept page text by code instead of the model's memory.
+- General configures products exactly: it reads every option group from the real
+  controls, chooses by name or lowest price, checks each choice on the page and reports
+  the price shown for that configuration.
+- Added engine support for reading attached PDFs, images and documents and for uploading
+  them after one approval per file and website. The side panel cannot attach them yet.
 - Side panel 0.4.3: the answer leads when a task ends, answers render as real
   Markdown, long logs are counted and timed correctly, results survive closing the
   panel, and the toolbar icon flags approvals and finished tasks.

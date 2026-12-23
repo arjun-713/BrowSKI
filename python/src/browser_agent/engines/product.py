@@ -17,6 +17,7 @@ from browser_agent.credentials import configured_openai_api_key
 from browser_agent.engines.contracts import CompletionCriteria, EngineResult, EventSink
 from browser_agent.engines.fast_contract import FastDecisionProvider
 from browser_agent.engines.lifecycle import TaskControl
+from browser_agent.engines.task_context import TaskContext
 
 
 class EngineConfigurationError(ValueError):
@@ -71,6 +72,7 @@ async def _execute_selected_task(
     control: TaskControl,
     headless: bool = False,
     cdp_url: str | None = None,
+    context: TaskContext | None = None,
 ) -> EngineResult:
     options = config.agent
     if options.engine is ExecutionEngine.GENERAL:
@@ -101,9 +103,14 @@ async def _execute_selected_task(
             before_decision=control.decision_boundary,
             approve_action=control.approval_handler,
             local_provider=local_provider,
+            context=context,
         )
     if options.engine is not ExecutionEngine.FAST:
         raise EngineConfigurationError("Managed dispatch supports General and Fast only.")
+    if context is not None and context.attachments:
+        raise EngineConfigurationError(
+            "Fast cannot use attached files. Choose General in Settings, or remove them."
+        )
     if start_url is None:
         raise EngineConfigurationError(
             "Choose a starting page or include its HTTP(S) URL in the task."
@@ -162,6 +169,7 @@ async def execute_managed_task(
     cdp_url: str | None = None,
     run_id: str | None = None,
     session_id: str | None = None,
+    context: TaskContext | None = None,
 ) -> EngineResult:
     """Bind bounded opt-in diagnostics around the shared CLI/extension dispatch."""
     import asyncio
@@ -195,6 +203,7 @@ async def execute_managed_task(
                 control=control,
                 headless=headless,
                 cdp_url=cdp_url,
+                context=context,
             )
         except EngineConfigurationError as error:
             record_debug("task.blocked", {"category": "configuration", "message": str(error)})

@@ -19,6 +19,7 @@ from browser_agent.engines.browser_use_runtime import (
 from browser_agent.engines.contracts import CompletionCriteria, EngineResult, EventSink
 from browser_agent.engines.general_run import GeneralRun, RunCallbacks
 from browser_agent.engines.lifecycle import ApprovalHandler
+from browser_agent.engines.task_context import TaskContext
 
 if TYPE_CHECKING:
     from browser_use.browser.session import BrowserSession
@@ -104,10 +105,12 @@ async def run_general(
     before_decision: Callable[[], Awaitable[None]] | None = None,
     approve_action: ApprovalHandler | None = None,
     local_provider: FastDecisionProvider | None = None,
+    context: TaskContext | None = None,
 ) -> EngineResult:
     """Run one controller, with a judge when the caller supplies no outcome checks.
 
     ``local_provider`` lets the hosted planner delegate runs of clicks to a local model.
+    ``context`` carries the files the user attached.
     """
     if not config.allow_paid_api:
         raise ValueError(
@@ -126,6 +129,7 @@ async def run_general(
         RunCallbacks(event_sink, cancel, before_decision, approve_action),
         criteria=criteria,
         local_provider=local_provider,
+        context=context or TaskContext(),
     )
     async with _task_browser(config, cdp_url) as (browser, workspace):
         await task.run(browser, workspace, api_key, model_transport)
