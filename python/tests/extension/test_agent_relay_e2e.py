@@ -209,8 +209,11 @@ async def test_browser_use_drives_the_users_tab_through_the_relay(
 
             popup_link = _node(state, "target", "_blank")
             await session.event_bus.dispatch(ClickElementEvent(node=popup_link))
-            await _until(lambda: len(session.session_manager.get_all_page_targets()) == 2, "popup")
+            # Chrome lists a new tab before it knows the tab's address.
+            targets = session.session_manager.get_all_page_targets
+            await _until(lambda: any(t.url.endswith("/popup.html") for t in targets()), "popup")
             tabs = await session.get_tabs()
+            assert len(tabs) == 2
             popup = next(tab for tab in tabs if tab.url.endswith("/popup.html"))
             await session.event_bus.dispatch(SwitchTabEvent(target_id=popup.target_id))
             state = await session.get_browser_state_summary()

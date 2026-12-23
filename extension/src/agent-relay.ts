@@ -439,7 +439,12 @@ export class AgentRelay {
     }
     const tabId = tab.id;
     void this.attachTab(lease, tabId)
-      .then(() => this.send({ type: "tabAdded", tab: tabInfo(tab) }))
+      .then(async () => {
+        // The address often arrives while the debugger attaches, before the tab is leased.
+        const current = await this.dependencies.existingTab(tabId).catch(() => undefined);
+        if (lease.tabs.has(tabId))
+          this.send({ type: "tabAdded", tab: tabInfo(current ?? tab) });
+      })
       .catch(() => {
         // Pages Chrome refuses to debug (for example chrome:// popups) stay unowned.
       });

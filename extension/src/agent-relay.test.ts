@@ -259,10 +259,16 @@ describe("AgentRelay", () => {
   it("adds tabs opened by a leased page and reports removal", async () => {
     const { relay, socket, dependencies } = setup();
     await openLease(relay, socket);
+    // Chrome learns the address of a new tab while the debugger still attaches to it.
+    const url = "https://example.com/popup";
+    dependencies.existingTab.mockResolvedValue({ id: 8, url, title: "Popup" });
     relay.onTabCreated({ id: 8, openerTabId: 7, url: "", title: "" });
+    relay.onTabUpdated(8, { url, title: "Popup" });
     relay.onTabCreated({ id: 9, openerTabId: 55, url: "", title: "" });
     await vi.waitFor(() =>
-      expect(socket.sent.some((m) => m.type === "tabAdded")).toBe(true),
+      expect(socket.sent.filter((m) => m.type === "tabAdded")).toEqual([
+        { type: "tabAdded", tab: { tabId: 8, url, title: "Popup" } },
+      ]),
     );
     expect(dependencies.attach).toHaveBeenCalledWith(8);
     expect(dependencies.attach).not.toHaveBeenCalledWith(9);

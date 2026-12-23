@@ -94,6 +94,8 @@ class _Tab:
     created_by_agent: bool
     page_session: str | None = None
     child_sessions: set[str] = field(default_factory=set[str])
+    # Address and title the client was last given when it surely knew this tab.
+    told: tuple[str, str] = ("", "")
 
     def target_info(self) -> dict[str, object]:
         return {
@@ -521,6 +523,8 @@ class _RelayState:
         if not session_method_allowed(method):
             raise _CdpError(f"'{method}' is not available to the agent in your browser.", -32601)
         tab_id, child = route
+        if method == "Page.enable" and child is None:
+            await self._repeat_missed_address(self._tabs[tab_id])
         return await self._extension_call(
             {
                 "type": "command",
@@ -595,6 +599,7 @@ class _RelayState:
         if tab.page_session is None:
             tab.page_session = uuid.uuid4().hex.upper()
             self._sessions[tab.page_session] = (tab.tab_id, None)
+        tab.told = (tab.url, tab.title)
         await self._emit(
             "Target.attachedToTarget",
             {
@@ -604,6 +609,16 @@ class _RelayState:
             },
         )
         return tab.page_session
+
+    async def _repeat_missed_address(self, tab: _Tab) -> None:
+        """Browser Use drops address changes of a tab until it has finished adding it.
+
+        Enabling the page is its first command after that. Without this, a tab opened by a
+        page could stay about:blank for the agent.
+        """
+        if self._discover and tab.told != (tab.url, tab.title):
+            tab.told = (tab.url, tab.title)
+            await self._emit("Target.targetInfoChanged", {"targetInfo": tab.target_info()})
 
     async def _detach_from_target(self, params: dict[str, Any]) -> dict[str, Any]:
         session_id = str(params.get("sessionId", ""))

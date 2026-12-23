@@ -118,6 +118,34 @@ async def test_browser_use_connects_and_routes_commands_to_the_leased_tab() -> N
 
 
 @pytest.mark.asyncio
+async def test_a_tab_opened_by_the_page_keeps_its_address() -> None:
+    from browser_use import BrowserSession
+
+    fake = FakeExtension()
+    async with AgentRelay(fake.notify).lease() as lease:
+        session = BrowserSession(cdp_url=lease.cdp_url, keep_alive=True)
+        await asyncio.wait_for(session.connect(), timeout=20)
+        try:
+            # The address arrives while Browser Use is still adding the new tab.
+            address = "https://example.test/help"
+            opened = {"tabId": 150, "url": "about:blank", "title": ""}
+            await fake.send({"type": "tabAdded", "tab": opened})
+            await fake.send(
+                {"type": "tabUpdated", "tab": {"tabId": 150, "url": address, "title": "Help"}}
+            )
+            manager: Any = session.session_manager
+            known: set[tuple[str, str]] = set()
+            for _ in range(200):
+                known = {(target.url, target.title) for target in manager.get_all_page_targets()}
+                if (address, "Help") in known:
+                    break
+                await asyncio.sleep(0.02)
+            assert (address, "Help") in known
+        finally:
+            await session.stop()
+
+
+@pytest.mark.asyncio
 async def test_extension_failure_is_reported_before_the_agent_starts() -> None:
     fake = FakeExtension(fail="This tab cannot be controlled.")
     relay = AgentRelay(fake.notify)
