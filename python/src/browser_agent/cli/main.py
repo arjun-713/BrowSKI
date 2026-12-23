@@ -77,6 +77,7 @@ def serve(
 ) -> None:
     """Serve the authenticated extension bridge and attached-browser runtime."""
     from browser_agent.credentials import CredentialStoreError, load_local_env_credentials
+    from browser_agent.engines.browser_use_runtime import load_browser_use
     from browser_agent.extension.service import (
         BridgeServiceError,
         ExtensionBridgeService,
@@ -116,6 +117,8 @@ def serve(
             "Send a task from the side panel; it opens an isolated task browser.",
         )
         typer.echo(f"BROWSKI extension runtime listening at {service.socket_path}. {next_step}")
+        if config.agent.engine is ExecutionEngine.GENERAL:
+            await asyncio.to_thread(load_browser_use)
         await service.wait_closed()
 
     try:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
@@ -24,6 +25,7 @@ from browser_agent.engines.contracts import (
     PageEvidence,
 )
 from browser_agent.engines.evidence import EvidenceLog
+from browser_agent.engines.form_scan import FormPageCalls
 from browser_agent.engines.general_completion import (
     FINAL_REPORT_REQUEST,
     JUDGE_ATTACHMENT_CRITERIA,
@@ -35,7 +37,11 @@ from browser_agent.engines.general_completion import (
     review_request,
 )
 from browser_agent.engines.general_inference import InferenceMeter, MeteredTransport
-from browser_agent.engines.general_tools import InteractionPolicy, navigation_tools
+from browser_agent.engines.general_tools import (
+    InteractionPolicy,
+    listen_for_answers,
+    navigation_tools,
+)
 from browser_agent.engines.later_checks import CHECK_WAIT_SECONDS
 from browser_agent.engines.lifecycle import ActionApproval, ApprovalHandler
 from browser_agent.engines.local_path import LocalPathRunner, read_page_text
@@ -62,6 +68,14 @@ _FINAL_REPORT_SECONDS = 120
 _FINAL_REPORT_CALLS = 6
 _JUDGE_SCREENSHOTS = 4
 _JUDGE_ATTACHED_IMAGES = 6
+_FIRST_READ_SECONDS = 3
+_FORM_QUESTIONS = 3
+# Only decides whether to look for a form before the first decision instead of after it.
+_ABOUT_A_FORM = re.compile(
+    r"\b(forms?|survey|quiz|questionnaire|questions?|application|apply|answer|fill|register|"
+    r"sign[- ]?up|feedback)\b",
+    re.IGNORECASE,
+)
 
 # Operating brief for the user's own browser. Approval for risky actions and
 # completion checks are enforced in code; this only shapes the agent's approach.
@@ -114,7 +128,8 @@ You are working in the user's own Chrome window, signed in as the user.
   part of the task. If something is genuinely unavailable, say exactly what you
   found for each part (for example each store's price, variant and page).
 - Answer with the concrete facts the user asked for and where you found them. Put
-  the full answer in the done text; the user cannot open your files.
+  the full answer in the done text; the user cannot open your files. Leave out side
+  remarks nobody asked for, such as what a page does not show.
 """
 
 
@@ -127,9 +142,15 @@ class RunCallbacks:
 
 
 def _bounded_agent(
-    clock: TaskClock, step_seconds: float, judge_images: Callable[[], list[str]]
+    clock: TaskClock,
+    step_seconds: float,
+    judge_images: Callable[[], list[str]],
+    first_actions: Callable[[], Awaitable[list[dict[str, dict[str, Any]]]]],
 ) -> type[Agent[Any, Any]]:
-    """Browser Use Agent with an active-time step limit and a judge that sees attached images."""
+    """Browser Use Agent with an active-time step limit and a judge that sees attached images.
+
+    ``first_actions`` names what can be done before the first decision, once the page is known.
+    """
     from browser_use import Agent
     from browser_use.agent.judge import construct_judge_messages
     from browser_use.agent.views import JudgementResult
@@ -138,6 +159,11 @@ def _bounded_agent(
         async def step(self, step_info: Any = None) -> None:
             async with clock.step_limit(step_seconds):
                 await super().step(step_info)
+
+        async def _execute_initial_actions(self) -> None:
+            if not self.state.follow_up_task and (actions := await first_actions()):
+                self.initial_actions = self._convert_initial_actions(actions)
+            await super()._execute_initial_actions()
 
         async def _judge_trace(self) -> JudgementResult | None:
             images = judge_images()
@@ -214,11 +240,12 @@ class GeneralRun:
         self._outages = 0
         self._outage_ended_run = False
         self._report_due = False
+        self._disputed_answer: str | None = None
 
     # ---- events -----------------------------------------------------------
 
     async def emit(self, kind: str, **values: Any) -> None:
-        for key in ("page_url", "label", "detail", "error"):
+        for key in ("page_url", "label", "detail", "error", "answer"):
             if isinstance(values.get(key), str):
                 values[key] = self.policy.redact(values[key])
         await EngineEvent(
@@ -270,9 +297,21 @@ class GeneralRun:
             with self.clock.waiting():
                 await self._callbacks.before_decision()
 
-    async def _model_step(self, _state: Any, output: Any, _step: int) -> None:
+    async def _first_actions(self, browser: BrowserSession) -> list[dict[str, dict[str, Any]]]:
+        """Read the form the task is about, so the first decision can already answer it."""
+        if _ABOUT_A_FORM.search(self.goal):
+            with suppress(Exception):
+                async with asyncio.timeout(_FIRST_READ_SECONDS):
+                    page = await (await FormPageCalls.open(browser)).scan()
+                    if len(page.questions) >= _FORM_QUESTIONS:
+                        return [{"fill_form": {}}]
+        return []
+
+    async def _model_step(self, state: Any, output: Any, _step: int) -> None:
         # next_goal is the public action goal. Never export thinking/memory.
         self.policy.public_goal = output.next_goal or ""
+        if any("done" in action.model_dump(exclude_none=True) for action in output.action):
+            self.evidence_log.record_view(state.url, state.dom_state.llm_representation())
 
     async def _record_observed_page(self, browser: BrowserSession) -> None:
         """Keep the text of the page the next decision starts from."""
@@ -301,6 +340,13 @@ class GeneralRun:
                 if self.policy.planned:
                     criteria += f" {JUDGE_PLANNED_CRITERIA} {' '.join(self.policy.planned)}"
                 agent.settings.ground_truth = self.policy.redact(f"{criteria}\n\n{trace}")
+                if history.is_successful():
+                    # The user can read it during the check instead of after it.
+                    await self.emit(
+                        "answer_proposed",
+                        label="Checking the answer",
+                        answer=self.policy.redact(history.final_result() or "")[:MAX_ANSWER_CHARS],
+                    )
         elif self.meter.failure is not None or self.meter.budget_exhausted:
             await self._handle_provider_failure(agent)
         elif not self._report_due and self._budget_nearly_spent():
@@ -407,7 +453,10 @@ class GeneralRun:
         def judge_images() -> list[str]:
             return self._save_viewed_images(Path(workspace))
 
-        return _bounded_agent(self.clock, self.config.step_timeout, judge_images)(
+        async def first_actions() -> list[dict[str, dict[str, Any]]]:
+            return await self._first_actions(browser)
+
+        return _bounded_agent(self.clock, self.config.step_timeout, judge_images, first_actions)(
             task=self.goal,
             llm=llm,
             page_extraction_llm=llm,
@@ -525,6 +574,10 @@ class GeneralRun:
                 return None
             if reviews and history.is_successful() is not True:
                 return None
+            if reviews and self.answer == self._disputed_answer:
+                # The agent stands by it; asking the same again only costs time.
+                return None
+            self._disputed_answer = self.answer
             return review_request(
                 history,
                 self.status,
@@ -576,7 +629,9 @@ class GeneralRun:
             trust_env=False,
             follow_redirects=False,
             event_hooks={"request": [self.meter.before_request]},
-            transport=MeteredTransport(transport, self.meter),
+            transport=MeteredTransport(
+                transport, self.meter, lambda: listen_for_answers(self.policy, browser)
+            ),
         ) as client:
             self.attachments.folder = Path(workspace) / "task-files"
             agent = self._create_agent(browser, workspace, client, api_key)
@@ -596,6 +651,8 @@ class GeneralRun:
                 self.verdict_reason = f"General {self.failure_phase} failed: {cause}."
                 await self.emit("provider_failed" if failure else "browser_failed")
             finally:
+                if self.policy.ahead is not None:
+                    await self.policy.ahead.aclose()
                 await self.local_path.aclose()
 
     async def result(self) -> EngineResult:

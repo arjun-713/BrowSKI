@@ -93,10 +93,24 @@ async def test_rejected_answer_gets_the_finding_and_a_corrected_round(article_si
     assert any(event.label == "Checking the answer again" for event in events)
 
 
+async def test_an_answer_the_agent_stands_by_is_not_checked_a_third_time(
+    article_site: str,
+) -> None:
+    model = OfflineModel(
+        [_open(f"{article_site}/botany.html"), _done("Botany"), _done("Botany")], verdict=False
+    )
+    result, _ = await _run(model, review_rounds=2)
+    assert result.status is EngineStatus.PARTIALLY_COMPLETED and not result.verified
+    assert result.answer == "Botany" and model.judges == 2
+
+
 async def test_judge_receives_values_traced_to_the_page_that_showed_them(
     article_site: str, tmp_path: Path
 ) -> None:
-    (tmp_path / "price.html").write_text("<h1>Lamp</h1><p>Total £1,234.56 today</p>")
+    (tmp_path / "price.html").write_text(
+        "<h1>Lamp</h1><p>Total £1,234.56 today</p>"
+        "<button aria-label='Final price pending'></button>"
+    )
     model = OfflineModel(
         [_open(f"{article_site}/price.html"), _done("The lamp costs £1,234.56, not £987.65.")]
     )
@@ -111,6 +125,8 @@ async def test_judge_receives_values_traced_to_the_page_that_showed_them(
     assert result.verified
     assert f"seen on {article_site}/price.html" in judge_input[0]
     assert "987.65 [answer:" in judge_input[0] and "not found on any" in judge_input[0]
+    # The agent sees names that are not in the visible text, so the judge must know them too.
+    assert "Final price pending" in judge_input[0].split("as the agent saw it when it answered")[1]
 
 
 async def test_temporary_outage_is_waited_out_and_the_task_completes(article_site: str) -> None:

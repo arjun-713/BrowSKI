@@ -7,7 +7,8 @@ answer back from the page and only presses the form's button when nothing is mis
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+import re
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -36,7 +37,8 @@ FILL_FORM_DESCRIPTION = (
     '["A sentence."]}], "then": "Next"}. Copy options exactly. Where several may be picked, '
     "judge every option on its own. Each answer is checked on the page. then names the button "
     "to press once everything is answered: Next, or Submit when the user wants the form sent. "
-    "Give it together with the answers, because it is only pressed when every answer is in place."
+    "Give it together with the answers, because it is only pressed when every answer is in place. "
+    'If the user wants to know the score or result, also give "afterwards": "View score".'
 )
 
 
@@ -59,6 +61,13 @@ class FillFormAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
     answers: list[FormAnswer] = Field(default_factory=list[FormAnswer], max_length=_MAX_ANSWERS)
     then: str = Field(default="", max_length=120, description="Button to press afterwards.")
+    afterwards: str = Field(
+        default="",
+        max_length=120,
+        description="Only with then, and only where the user wants something that shows after "
+        "sending, such as a score or a receipt: the button or link that usually opens it, for "
+        "example View score. It is pressed if the next page has it.",
+    )
 
 
 @dataclass(frozen=True)
@@ -74,8 +83,43 @@ class FormResult:
     page: FormPage | None = None
 
 
+@dataclass(frozen=True)
+class GivenAnswer:
+    """An answer that is in place: as the model wrote it, and as the page's options name it."""
+
+    answer: list[str]
+    wanted: tuple[str, ...]
+
+
 class AnswerError(ValueError):
     """An answer that could not be given, explained for the agent."""
+
+
+_NUMBER_WORDS = {
+    word: number
+    for number, word in enumerate(
+        ("one two three four five six seven eight nine ten eleven twelve").split(), 1
+    )
+}
+_COUNT = rf"(\d{{1,4}}|{'|'.join(_NUMBER_WORDS)})"
+_WORD_LIMIT = re.compile(
+    rf"\b(?:at most|no more than|not more than|maximum(?: of)?|max\.?|up to) {_COUNT} words\b"
+    rf"|\b{_COUNT} words (?:or (?:fewer|less)|at most|max(?:imum)?)\b",
+    re.IGNORECASE,
+)
+
+
+def word_limit(question: str) -> int | None:
+    """The most words a question allows, where it says so. Models miscount; code does not."""
+    if (found := _WORD_LIMIT.search(" ".join(question.split()))) is None:
+        return None
+    count = (found[1] or found[2]).casefold()
+    return _NUMBER_WORDS.get(count) or int(count)
+
+
+def _word_goal(most: int) -> str:
+    # Aiming lower leaves room for the model's miscounting.
+    return f"at most {most} words, so aim for {max(1, most * 2 // 3)}"
 
 
 Refusal = Callable[[FormQuestion, str], str | None]
@@ -148,9 +192,28 @@ class FormFiller:
         self._progress = progress
         self._deadline = asyncio.get_running_loop().time() + _ACTION_SECONDS
 
-    async def run(self, action: FillFormAction, listed: FormPage | None) -> FormResult:
+    async def begin(self) -> FormPage:
         self._calls = await FormPageCalls.open(self._browser)
-        page = await self._calls.scan()
+        return await self._calls.scan()
+
+    async def give(self, listed: FormPage, answer: FormAnswer) -> GivenAnswer:
+        """Set one answer and see it on the page."""
+        if answer.number > len(listed.questions):
+            raise AnswerError("there is no question with this number.")
+        question = listed.questions[answer.number - 1]
+        wanted = self._wanted(question, answer.answer)
+        await self._give(_key(listed, answer.number - 1), question, wanted)
+        await self._progress(f"Answered {answer.number}: {_shown(wanted)}")
+        return GivenAnswer(answer.answer, wanted)
+
+    async def run(
+        self,
+        action: FillFormAction,
+        listed: FormPage | None,
+        given: Mapping[int, GivenAnswer] | None = None,
+    ) -> FormResult:
+        """``given`` holds answers already in place; they are only read back at the end."""
+        page = await self.begin()
         if not page.questions:
             return FormResult("", error="No form fields that code can read are on this page.")
         if not action.answers and not action.then:
@@ -164,22 +227,18 @@ class FormFiller:
         asked: dict[int, tuple[str, ...]] = {}
         for answer in action.answers:
             assert listed is not None
-            if answer.number > len(listed.questions):
-                problems.append(f"{answer.number}: there is no question with this number.")
-                continue
-            question = listed.questions[answer.number - 1]
-            if asyncio.get_running_loop().time() > self._deadline:
-                problems.append(f"{answer.number} and later: no time left now; call again.")
-                break
-            try:
-                wanted = self._wanted(question, answer.answer)
-                await self._give(_key(listed, answer.number - 1), question, wanted)
-            except AnswerError as error:
-                problems.append(f"{answer.number}: {error}")
-                continue
-            asked[answer.number - 1] = wanted
+            done = (given or {}).get(answer.number)
+            if done is None or done.answer != answer.answer:
+                if asyncio.get_running_loop().time() > self._deadline:
+                    problems.append(f"{answer.number} and later: no time left now; call again.")
+                    break
+                try:
+                    done = await self.give(listed, answer)
+                except AnswerError as error:
+                    problems.append(f"{answer.number}: {error}")
+                    continue
+            asked[answer.number - 1] = done.wanted
             filled += 1
-            await self._progress(f"Answered {answer.number}: {_shown(wanted)}")
         return await self._conclude(action, listed, asked, problems, filled)
 
     def _wanted(self, question: FormQuestion, answer: list[str]) -> tuple[str, ...]:
@@ -191,6 +250,9 @@ class FormFiller:
                 text = " ".join(text.split())
             if question.limit and len(text) > question.limit:
                 raise AnswerError(f"at most {question.limit} characters fit.")
+            words = sum(any(c.isalnum() for c in word) for word in text.split())
+            if (most := word_limit(question.title)) is not None and words > most:
+                raise AnswerError(f"“{text[:80]}” has {words} words; {_word_goal(most)}.")
             return (text,) if text else ()
         if question.kind == "menu" and not question.options:
             chosen = tuple(answer)
@@ -441,6 +503,8 @@ def describe(page: FormPage) -> str:
         how = _HOW.get(question.kind, "give")
         notes = [how, *([_NOTATION[question.format]] if question.format in _NOTATION else [])]
         notes += [f"at most {question.limit} characters"] if question.limit else []
+        most = word_limit(question.title) if question.kind in {"text", "long"} else None
+        notes += [_word_goal(most)] if most is not None else []
         notes += ["required"] if question.required else []
         # Many forms number their questions themselves.
         title = question.title.removeprefix(f"{number}. ").removeprefix(f"{number}) ")

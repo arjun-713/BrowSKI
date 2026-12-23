@@ -6,7 +6,7 @@ import json
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 import httpx
 
@@ -109,16 +109,90 @@ class InferenceMeter:
         self.output_tokens += completion if isinstance(completion, int) else 0
 
 
+class ReplyListener(Protocol):
+    def hear(self, text: str) -> None:
+        """The next piece of a reply that is still being written."""
+        ...
+
+
+async def _overheard_completion(
+    inner: httpx.AsyncBaseTransport, request: httpx.Request, listener: ReplyListener
+) -> httpx.Response:
+    """The same completion, asked for as a stream and handed on whole once it is finished."""
+    body = {
+        **_json_object(await request.aread()),
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    headers = [(k, v) for k, v in request.headers.multi_items() if k != "content-length"]
+    response = await inner.handle_async_request(
+        httpx.Request(
+            request.method, request.url, headers=headers, json=body, extensions=request.extensions
+        )
+    )
+    if "text/event-stream" not in response.headers.get("content-type", ""):
+        await response.aread()
+        return response
+    text: list[str] = []
+    refusal: list[str] = []
+    finish_reason: str | None = None
+    completion: dict[str, Any] = {}
+    try:
+        async for line in response.aiter_lines():
+            if not line.startswith("data:") or line.endswith("[DONE]"):
+                continue
+            chunk = _json_object(line[5:].encode())
+            if "error" in chunk:
+                return httpx.Response(500, json=chunk, request=request)
+            completion |= {
+                key: chunk[key] for key in ("id", "created", "model", "usage") if chunk.get(key)
+            }
+            for choice in cast("list[dict[str, Any]]", chunk.get("choices") or []):
+                delta: dict[str, Any] = choice.get("delta") or {}
+                if piece := delta.get("content"):
+                    text.append(piece)
+                    listener.hear(piece)
+                refusal.append(delta.get("refusal") or "")
+                finish_reason = choice.get("finish_reason") or finish_reason
+    finally:
+        await response.aclose()
+    if finish_reason is None:
+        raise httpx.RemoteProtocolError("The reply ended early.", request=request)
+    message = {
+        "role": "assistant",
+        "content": "".join(text) or None,
+        "refusal": "".join(refusal) or None,
+    }
+    choices = [{"index": 0, "finish_reason": finish_reason, "message": message}]
+    return httpx.Response(
+        200,
+        json={**completion, "object": "chat.completion", "choices": choices},
+        request=request,
+    )
+
+
 class MeteredTransport(httpx.AsyncBaseTransport):
-    def __init__(self, inner: httpx.AsyncBaseTransport, meter: InferenceMeter) -> None:
+    """``listen`` may name someone who wants to hear the next reply while it is written."""
+
+    def __init__(
+        self,
+        inner: httpx.AsyncBaseTransport,
+        meter: InferenceMeter,
+        listen: Callable[[], Awaitable[ReplyListener | None]] | None = None,
+    ) -> None:
         self._inner = inner
         self._meter = meter
+        self._listen = listen
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        listener = await self._listen() if self._listen is not None else None
         started = time.perf_counter()
         try:
-            response = await self._inner.handle_async_request(request)
-            await response.aread()
+            if listener is not None:
+                response = await _overheard_completion(self._inner, request, listener)
+            else:
+                response = await self._inner.handle_async_request(request)
+                await response.aread()
         except Exception as error:
             await self._meter.finished((time.perf_counter() - started) * 1000, error)
             raise

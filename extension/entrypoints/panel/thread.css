@@ -437,6 +437,11 @@
     color: var(--muted);
     font-size: 12.5px;
 }
+.answer-checking {
+    margin-top: 18px;
+    color: var(--muted);
+    font-size: 12.5px;
+}
 .verdict-reason {
     margin-top: 8px;
     color: var(--muted);

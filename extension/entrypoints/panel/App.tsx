@@ -5,6 +5,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { Icon } from "../../components/Icon";
 import { OrderLine } from "../../components/OrderLine";
 import { PlannedChecks } from "../../components/PlannedChecks";
+import { ProposedAnswer } from "../../components/ProposedAnswer";
 import { ResultCard } from "../../components/ResultCard";
 import { SettingsPanel } from "../../components/SettingsPanel";
 import { TaskComposer } from "../../components/TaskComposer";
@@ -49,6 +50,8 @@ function App() {
   const events = snapshot.events.filter(
     (event) => !session?.runId || event.runId === session.runId,
   );
+  // Anything that happens after it means the agent went on to correct it.
+  const proposedAnswer = active ? events.at(-1)?.answer : undefined;
 
   useEffect(() => {
     void loadReceipts().then((stored) =>
@@ -231,6 +234,7 @@ function App() {
                 events={events}
                 status={session?.status}
                 busy={busy}
+                answered={Boolean(proposedAnswer)}
                 onControl={(control) => void dispatch({ type: "task.control", control })}
               />
               {snapshot.pendingApproval && (
@@ -242,6 +246,7 @@ function App() {
                   onRespond={respondToApproval}
                 />
               )}
+              {proposedAnswer && <ProposedAnswer text={proposedAnswer} />}
               {currentResult && (
                 <ResultCard
                   key={currentResult.finishedAt}

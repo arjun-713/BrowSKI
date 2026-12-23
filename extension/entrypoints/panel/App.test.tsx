@@ -124,6 +124,45 @@ describe("agent panel", () => {
     ).toBeTruthy();
   });
 
+  it("shows the answer without a stamp while it is checked, and drops a disputed one", () => {
+    const step = {
+      sessionId: "session",
+      runId: "run",
+      createdAt: "2026-10-22T10:00:30Z",
+      status: "running" as const,
+    };
+    const proposal = {
+      ...step,
+      eventId: "proposal",
+      sequence: 1,
+      label: "Checking the answer",
+      answer: "You scored **22 of 22**.",
+    };
+    runtime.snapshot = {
+      ...runtime.snapshot,
+      session: { ...runtime.snapshot.session!, status: "running", taskLabel: "Quiz" },
+      events: [proposal],
+    };
+    const { rerender } = render(<App />);
+    expect(screen.getByRole("region", { name: "Answer being checked" })).toBeTruthy();
+    expect(screen.getByText("22 of 22")).toBeTruthy();
+    // The steps fold away, so the answer is in view.
+    expect(screen.getByText("Checking the answer…")).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "Runtime activity" })).toBeNull();
+    expect(screen.queryByText(/verified/i)).toBeNull();
+    expect(screen.queryByRole("region", { name: "Task result" })).toBeNull();
+
+    const again = {
+      ...step,
+      eventId: "again",
+      sequence: 2,
+      label: "Checking the answer again",
+    };
+    runtime.snapshot = { ...runtime.snapshot, events: [proposal, again] };
+    rerender(<App />);
+    expect(screen.queryByText("22 of 22")).toBeNull();
+  });
+
   it("brings a new risky-action request back from Settings into the thread", async () => {
     const { rerender } = render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));

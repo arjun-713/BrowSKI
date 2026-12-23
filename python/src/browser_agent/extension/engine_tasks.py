@@ -20,6 +20,7 @@ _KINDS = {
     "tab_selected": ("VerificationCompleted", "Selected browser tab"),
     "observation": ("ObservationCompleted", "Observed browser state"),
     "verification": ("VerificationCompleted", "Checked browser effect"),
+    "answer_proposed": ("DecisionMade", "Checking the answer"),
     "recovery": ("RecoveryStarted", "Reobserving before another action"),
     "task_paused": ("RunPaused", "Task paused between decisions"),
     "task_resumed": ("RunResumed", "Task resumed"),
@@ -58,10 +59,11 @@ def timeline_payload(
         "label": event.label or label,
         **({"detail": detail[:500]} if detail else {}),
         **({"pageUrl": event.page_url} if event.page_url else {}),
+        **({"answer": event.answer} if event.answer else {}),
         "status": "failed"
         if event.kind in {"provider_failed", "browser_failed", "approval_blocked"}
         else "running"
-        if event.kind == "inference_started"
+        if event.kind in {"inference_started", "answer_proposed"}
         else "info",
         **({"requestId": request_id} if request_id else {}),
     }

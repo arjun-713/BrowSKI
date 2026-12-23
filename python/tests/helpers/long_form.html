@@ -97,6 +97,7 @@
       size: $('#size').textContent, country: $('#country').value, start: $('#start').value,
       people: $('#people').value, why: $('#why').value, nick: $('#controlled').value,
       terms: $('#terms').checked, trap: $('[name=website]').value, team: $('#teamname')?.value};
-    document.body.innerHTML = `<h1>Thank you</h1><pre id="sent">${JSON.stringify(sent)}</pre>`;
+    document.body.innerHTML = `<h1>Thank you</h1><pre id="sent">${JSON.stringify(sent)}</pre>
+      <a href="#score" role="button" onclick="this.outerHTML = '<p>Score: 9 of 9</p>'">View score</a>`;
   };
 </script>

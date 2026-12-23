@@ -38,6 +38,7 @@ _MAX_COUNTS = 8
 _MAX_COUNT_CHARS = 1_000
 _MAX_CONFIGURATIONS = 6
 _MAX_JUDGED_TABLE_CHARS = 9_000
+_MAX_VIEW_CHARS = 4_000
 
 _VALUE = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?(?![\w])")
 _WORD = re.compile(r"[^\W\d_]{3,}")
@@ -94,6 +95,16 @@ class EvidenceLog:
         self._tables: list[str] = []
         self._counts: list[str] = []
         self._configurations: list[str] = []
+        self._view = ""
+
+    def record_view(self, url: str, elements: str) -> None:
+        """What the agent had before it when it answered.
+
+        It includes names that only assistive technology reads; without them the judge takes a
+        true statement about the page for an invented one.
+        """
+        start = _plain_numbers(elements[:_MAX_VIEW_CHARS])
+        self._view = f"Start of the page as the agent saw it when it answered, {url}:\n{start}"
 
     def record_page(self, url: str, title: str, text: str) -> bool:
         """Keep the page; true when its address was already opened in this task."""
@@ -199,6 +210,8 @@ class EvidenceLog:
         if self._rankings:
             lines.append("Rankings computed by code from the observed pages (reliable):")
             lines.extend(self._rankings)
+        if self._view:
+            lines.append(self._view)
         if self._actions:
             omitted = self._action_count - len(self._actions)
             lines.append(f"Executed actions, oldest first ({omitted} earlier ones omitted):")

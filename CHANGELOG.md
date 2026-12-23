@@ -29,6 +29,9 @@ This file records user-visible changes. BROWSKI is currently preparing version
 - Long forms, surveys and quizzes are answered in one go: the agent reads every question first,
   answers them together, checks each answer on the page and only then presses the form's button
   (ADR-036). `examples/challenge-form` is a 30-question Google Form to try it on.
+- Forms start and finish sooner: the agent reads the form before its first decision, fills in each
+  answer as soon as the model has written it, and opens the score right after sending. The answer
+  is shown while it is still being checked, marked “Not checked yet” (ADR-037, extension 0.4.9).
 - `examples/practice-site` is a small booking website for trying forms, invoices, uploads and
   planned checks by hand.
 - See the agent's own mouse and keyboard: an orange pointer glides to what it uses, a

@@ -38,6 +38,13 @@ def test_general_actions_appear_once_with_their_public_goal() -> None:
     assert _payload(_general("action_finished", label="Clicked “Search”", verified=None)) is None
 
 
+def test_the_answer_is_shown_as_unchecked_while_the_judge_works() -> None:
+    proposed = _payload(_general("answer_proposed", label="Checking the answer", answer="22/22"))
+    assert proposed is not None
+    assert (proposed["answer"], proposed["status"]) == ("22/22", "running")
+    assert "verdict" not in proposed
+
+
 def test_general_internal_diagnostics_stay_out_of_the_panel() -> None:
     for kind in ("inference_started", "inference_finished", "observation"):
         assert _payload(_general(kind)) is None

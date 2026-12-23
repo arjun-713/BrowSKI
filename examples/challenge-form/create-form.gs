@@ -31,7 +31,7 @@ const QUESTIONS = [
   { type: 'one', ask: '“Great, my order is late again.” How does this customer feel?', options: ['Happy', 'Annoyed', 'Confused', 'Thankful'], right: ['Annoyed'] },
   { type: 'list', ask: 'How many months have at least 28 days?', options: ['1', '2', '11', '12'], right: ['12'] },
   { type: 'one', ask: 'A doctor gives you three tablets and says to take one every half hour. How long until you have taken all of them?', options: ['30 minutes', '1 hour', '1.5 hours', '2 hours'], right: ['1 hour'] },
-  { type: 'short', ask: 'Say this in six words or fewer: “We are moving the launch from Tuesday to Thursday because the payment provider is still testing.”' },
+  { type: 'short', ask: 'Say this in one short sentence: “We are moving the launch from Tuesday to Thursday because the payment provider is still testing.”' },
   { type: 'many', ask: 'Which of these are warning signs of a scam email?', options: ['It asks for your password', 'It says you must act within the hour', 'The sender’s address does not match the company', 'It includes today’s date'], right: ['It asks for your password', 'It says you must act within the hour', 'The sender’s address does not match the company'] },
   { type: 'one', ask: 'It is 4 pm in Mumbai. Dubai is one and a half hours behind. What time is it in Dubai?', options: ['1:00 pm', '2:30 pm', '3:30 pm', '5:30 pm'], right: ['2:30 pm'] },
   { type: 'one', ask: '“Maya gave Tara her umbrella because Tara had none.” Who has the umbrella now?', options: ['Maya', 'Tara', 'Both', 'Nobody'], right: ['Tara'] },

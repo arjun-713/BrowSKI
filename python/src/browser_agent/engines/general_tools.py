@@ -33,6 +33,7 @@ from browser_agent.engines.file_upload import (
     already_held,
     upload_file,
 )
+from browser_agent.engines.form_ahead import AnswersAhead
 from browser_agent.engines.form_filler import (
     FILL_FORM_DESCRIPTION,
     FillFormAction,
@@ -197,6 +198,9 @@ class InteractionPolicy:
     attachments: Attachments | None = None
     # The questions listed last; the numbers in later answers refer to it.
     form: FormPage | None = None
+    # The next reply probably answers that list, so it is worth listening to.
+    form_unanswered: bool = False
+    ahead: AnswersAhead | None = None
     check_later: CheckLater | None = None
     # The planned occurrence this task carries out, if it is one.
     check: CheckRun | None = None
@@ -401,6 +405,38 @@ def _declare_tool(tools: Any, name: str, description: str, model: type[BaseModel
     tools.registry.action(
         description, param_model=model, terminates_sequence=name in _PAGE_CHANGING_TOOLS
     )(dispatched)
+
+
+def _form_filler(policy: InteractionPolicy, browser: Any, url: str | None) -> FormFiller:
+    """Choosing answers commits nothing; the form's button is an ordinary click."""
+
+    def refusal(_question: FormQuestion, option: str) -> str | None:
+        risk = classify_risk("click", RiskTarget(text=option))
+        if risk is None:
+            return None
+        return f"“{option}” needs the user's approval ({risk[1]}): click it instead."
+
+    async def progress(label: str) -> None:
+        await policy.event("action_finished", "fill_form", _bounded_label(label), url, True)
+
+    return FormFiller(browser, refusal, progress)
+
+
+async def listen_for_answers(policy: InteractionPolicy, browser: Any) -> AnswersAhead | None:
+    """Start on the listed form's answers during the model's next reply."""
+    if policy.ahead is not None:
+        # That reply never became an action, for example because the connection broke.
+        await policy.ahead.aclose()
+        policy.ahead = None
+    form = policy.form
+    if form is None or not policy.form_unanswered or policy.planned:
+        return None
+
+    async def started() -> None:
+        await policy.event("action_started", "fill_form", "Filling in the form", form.url)
+
+    policy.ahead = AnswersAhead(lambda: _form_filler(policy, browser, form.url), form, started)
+    return policy.ahead
 
 
 def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
@@ -813,7 +849,9 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 ]
                 if len(matches) == 1:
                     label = _bounded_label(f"Switched to tab “{matches[0].title}”")
-            await active_policy.event("action_started", operation, label, url)
+            ahead = active_policy.ahead
+            if operation != "fill_form" or ahead is None or not ahead.announced:
+                await active_policy.event("action_started", operation, label, url)
             result: Any
             if operation == "switch":
                 result = await self.switch_owned(payload, browser)
@@ -938,26 +976,17 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
         async def fill_form(
             self, params: dict[str, Any], browser: Any, url: str | None
         ) -> ActionResult:
-            """Choosing answers commits nothing; the form's button is an ordinary click."""
-
-            def refusal(_question: FormQuestion, option: str) -> str | None:
-                risk = classify_risk("click", RiskTarget(text=option))
-                if risk is None:
-                    return None
-                return f"“{option}” needs the user's approval ({risk[1]}): click it instead."
-
-            async def progress(label: str) -> None:
-                await active_policy.event(
-                    "action_finished", "fill_form", _bounded_label(label), url, True
-                )
-
+            action = FillFormAction.model_validate(params)
+            ahead, active_policy.ahead = active_policy.ahead, None
+            given = await ahead.finish() if ahead is not None else {}
             try:
-                form = await FormFiller(browser, refusal, progress).run(
-                    FillFormAction.model_validate(params), active_policy.form
+                form = await _form_filler(active_policy, browser, url).run(
+                    action, active_policy.form, given
                 )
             except (RuntimeError, ValueError, TimeoutError) as error:
                 return ActionResult(error=f"{error} Use the ordinary actions for this form.")
             active_policy.form = form.page or active_policy.form
+            active_policy.form_unanswered = form.page is not None and not form.record
             if form.error is not None:
                 return ActionResult(error=form.error)
             if active_policy.evidence is not None and form.record:
@@ -965,10 +994,14 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
             summary = form.summary
             if form.press is not None and form.page is not None:
                 problem = await self.press_form_button(form.press, browser)
+                pressed = f"“{form.press}”"
                 if problem is None:
                     await wait_for_next_page(browser, form.page)
-                pressed = f"Then pressed “{form.press}”; check what the page shows now."
-                summary += f"\n{problem or pressed}"
+                    if action.afterwards and await self.press_if_shown(action.afterwards, browser):
+                        pressed += f" and on the next page “{action.afterwards}”"
+                summary += (
+                    f"\n{problem or f'Then pressed {pressed}; check what the page shows now.'}"
+                )
             return ActionResult(
                 extracted_content=summary,
                 long_term_memory=form.record or None,
@@ -991,6 +1024,18 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 return f"“{name}” could not be reached; press it yourself."
             error = await self.press(index, browser)
             return f"“{name}” was not pressed: {error}" if error else None
+
+        async def press_if_shown(self, name: str, browser: Any) -> bool:
+            """Press the page's only control with this name, under the normal click policy."""
+            await browser.get_browser_state_summary(include_screenshot=False, cached=False)
+            wanted = " ".join(name.casefold().split())
+            found = [
+                index
+                for index, node in (await browser.get_selector_map()).items()
+                if node.ax_node is not None
+                and " ".join((node.ax_node.name or "").casefold().split()) == wanted
+            ]
+            return len(found) == 1 and await self.press(found[0], browser) is None
 
         async def check_later(self, params: dict[str, Any], browser: Any) -> ActionResult:
             """Hand a later check to the caller, tied to the page the agent is on."""

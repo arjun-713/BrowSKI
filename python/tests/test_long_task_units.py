@@ -66,6 +66,10 @@ def test_evidence_traces_values_to_the_matching_page_and_flags_missing_ones() ->
     # A longer number that merely contains the value is not a sighting.
     log.record_page("https://x.test/id", "Order", "Reference 91234567")
     assert "123456 [answer: 123456] not found" in log.report("123456")
+    log.record_view(
+        "https://forms.example/score", "Total points 22/22\n[4]<i Final score pending />"
+    )
+    assert "/score:\nTotal points 22/22\n[4]<i Final score pending />" in log.report("22/22")
 
 
 def test_code_ranks_every_value_across_pages_and_the_judge_sees_it() -> None:

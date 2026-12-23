@@ -200,7 +200,7 @@ The panel is a matte black printer housing and every task is a strip of dark the
 
 The system is dark first. A light variant follows `prefers-color-scheme` and re-inks the same objects (warm grey housing, near-white tape, burnt ember) without changing any shape or behaviour. Density is close to a developer tool: 13px printed lines, 11px data, generous dashed and dotted rules between items instead of cards. Motion is mechanical and short: lines feed up 6px into place, the print head sweeps, the stamp lands with a rotation, LEDs breathe. Everything stops under `prefers-reduced-motion`.
 
-The stamp is a truth display, not decoration. It reads Verified only when the runtime's independent verdict says so; every other outcome prints a muted Not verified stamp beside the plain outcome label. Synthetic preview fixtures render the same stamp and must never be presented as evidence of live-model success.
+The stamp is a truth display, not decoration. It reads Verified only when the runtime's independent verdict says so; every other outcome prints a muted Not verified stamp beside the plain outcome label. An answer that is still being checked is printed without any stamp, over the line “Not checked yet”; the steps fold away so it is in view. Synthetic preview fixtures render the same stamp and must never be presented as evidence of live-model success.
 
 **Key Characteristics:**
 

@@ -60,6 +60,8 @@ class EngineEvent(BaseModel):
     label: str | None = Field(default=None, max_length=160)
     detail: str | None = Field(default=None, max_length=500)
     page_url: str | None = Field(default=None, max_length=2048)
+    # The agent's answer while it is still being checked; never proof of the outcome.
+    answer: str | None = Field(default=None, max_length=MAX_ANSWER_CHARS)
 
     @field_validator("page_url")
     @classmethod
@@ -73,7 +75,9 @@ class EngineEvent(BaseModel):
     async def publish(self, sink: EventSink | None) -> None:
         from browser_agent.telemetry.debug_log import record_debug
 
-        record_debug("engine.event", self.model_dump(mode="json"), step=self.step)
+        record_debug(
+            "engine.event", self.model_dump(mode="json", exclude={"answer"}), step=self.step
+        )
         if sink is not None:
             await sink(self)
 

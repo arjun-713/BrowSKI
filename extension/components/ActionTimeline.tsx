@@ -56,11 +56,14 @@ export function ActionTimeline({
   events,
   status,
   busy = false,
+  answered = false,
   onControl,
 }: {
   events: TimelineEvent[];
   status?: RuntimeStatus;
   busy?: boolean;
+  /** An answer is shown below and only its check is still running. */
+  answered?: boolean;
   onControl?: (control: "pause" | "resume") => void;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -70,8 +73,9 @@ export function ActionTimeline({
   const ordered = [...events].sort((a, b) => a.sequence - b.sequence);
   const total = ordered.at(-1)?.sequence ?? 0;
   const dropped = total - ordered.length;
-  // Once the task ends the answer leads; its log folds away until asked for.
-  const recent = active ? groupRepeatedSteps(ordered).slice(-VISIBLE_STEPS) : [];
+  // Once there is an answer it leads; the log folds away until asked for.
+  const printing = active && !answered;
+  const recent = printing ? groupRepeatedSteps(ordered).slice(-VISIBLE_STEPS) : [];
   const visible = expanded ? ordered.map((event) => ({ event, count: 1 })) : recent;
   const host = pageHost([...ordered].reverse().find((event) => event.pageUrl)?.pageUrl);
   const elapsed = now - Date.parse(ordered.at(0)?.createdAt ?? "");
@@ -82,7 +86,11 @@ export function ActionTimeline({
       aria-expanded={expanded}
       onClick={() => setExpanded(!expanded)}
     >
-      {!expanded ? `Show all ${total} steps` : active ? "Show recent steps" : "Hide steps"}
+      {!expanded
+        ? `Show all ${total} steps`
+        : printing
+          ? "Show recent steps"
+          : "Hide steps"}
     </button>
   );
 
@@ -92,7 +100,9 @@ export function ActionTimeline({
         <span className={`agent-avatar ${live ? "is-working" : ""}`}>
           <Icon name="brand" size={16} />
         </span>
-        <p role="status">{statusTitle(status, host)}</p>
+        <p role="status">
+          {answered && live ? "Checking the answer…" : statusTitle(status, host)}
+        </p>
         {onControl && (status === "running" || status === "paused") && (
           <button
             className="icon-button"
@@ -106,7 +116,7 @@ export function ActionTimeline({
         )}
         {!active && ordered.length > 0 && toggle}
       </div>
-      {active && ordered.length > VISIBLE_STEPS && toggle}
+      {active && (answered || ordered.length > VISIBLE_STEPS) && toggle}
       {expanded && dropped > 0 && (
         <p className="run-starting">
           {dropped} earlier {dropped === 1 ? "step is" : "steps are"} no longer kept.

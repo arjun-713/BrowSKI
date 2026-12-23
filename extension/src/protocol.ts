@@ -50,6 +50,8 @@ export type TimelineEvent = {
   label: string;
   detail?: string;
   pageUrl?: string;
+  /** The agent's answer while the runtime still checks it. Only the result carries a verdict. */
+  answer?: string;
   browserCode?: BrowserCodeTraceMetadata;
   browserSessionId?: string;
   requestId?: string;
@@ -217,6 +219,8 @@ export function isTimelineEvent(value: unknown): value is TimelineEvent {
       (typeof value.pageUrl === "string" &&
         value.pageUrl.length <= 2048 &&
         isOwnedTabUrl(value.pageUrl))) &&
+    (value.answer === undefined ||
+      (typeof value.answer === "string" && value.answer.length <= MAX_ANSWER_LENGTH)) &&
     (value.browserCode === undefined ||
       ((value.type === "BrowserCodeStarted" || value.type === "BrowserCodeCompleted") &&
         isBrowserCodeTraceMetadata(value.browserCode))) &&

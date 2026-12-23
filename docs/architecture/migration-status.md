@@ -80,6 +80,21 @@ inference stays off. No hosted fallback or live Jev request has been made.
   with the earlier ones: 24 of 24 repeats and three full runs (35–38 s) had full marks.
   The practice-site invoice task still works; its first part took 39 s instead of 59–64 s (one run).
   Not measured: other public forms, forms with several pages, forms in embedded pages.
+- **Answers while the model writes: done** (`engines/form_ahead.py`; ADR-037, extension 0.4.9; the
+  previous phase is `90a0517`). Same form and set-up as above, one run at a time. Before, three
+  runs: 35–38 s, first answer after 12–15 s, 5 model calls, 67,000 tokens. After: 25–30 s in the
+  seven runs that were accepted at the first check, first answer after 4–7 s, 3 model calls,
+  40,000 tokens, all 22 of 22. The final code took 24.8 s (one run).
+  The time from Submit to the verified result stayed at 8–11 s: about 4 s are Google's two page
+  loads, the rest is one call for the answer and one for the check. The user now sees the answer
+  about 3 s before the verdict.
+  Three other runs took 39 s or longer and led to fixes. The judge had not seen a label that only
+  assistive technology reads (now part of its evidence); an answer had one word too many (word
+  limits are now counted by code); and a disputed answer was judged again and again (now twice at
+  most). Question 19 of the example form no longer has a word limit.
+  The judge now writes two sentences instead of a long analysis. Replaying one recorded check 64
+  times, both wordings accepted the correct answer 8 of 8 times and each of three false ones 0 of 8
+  times; the short one was about 1 s faster.
 - **Address of tabs that a page opens: fixed** (`extension/agent_relay.py`, extension 0.4.8). Browser
   Use ignores address changes until it has added a new tab, so such a tab could stay `about:blank`
   for the agent. The relay now repeats the address after that. Same packaged test, three at a time:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
@@ -61,6 +62,15 @@ def configure_browser_use() -> None:
         os.environ[name] = "false"
     os.environ["BROWSER_USE_SETUP_LOGGING"] = "false"
     os.environ["SKIP_LLM_API_KEY_VERIFICATION"] = "true"
+
+
+def load_browser_use() -> None:
+    """Import the agent library before the first task needs it; that takes about half a second."""
+    configure_browser_use()
+    with suppress(ImportError):
+        from browser_use import Agent, BrowserSession, ChatOpenAI, Tools
+
+        _ = (Agent, BrowserSession, ChatOpenAI, Tools)
 
 
 async def page_evidence(browser: BrowserSession) -> PageEvidence | None:

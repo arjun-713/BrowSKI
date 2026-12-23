@@ -136,6 +136,9 @@ APIs/events, never by linking agent internals.** Full rationale:
   user's Downloads folder, and never open the relay to `Fetch`, `IO` or cookies for it.
   `form_scan.py`/`form_filler.py` answer a whole form in one action (ADR-036): the form's button is
   always an ordinary click under the action policy, and only after every answer was read back.
+  `form_ahead.py` sets answers while the model's reply is still being written (ADR-037); it must
+  never press a button, and the complete `fill_form` action checks every answer again.
+  An answer shown before the verdict carries no stamp and no terminal status.
   After `check_later`, waiting and page input are refused in code, not only by prompt.
   An approval must carry its real deadline (`expiresAt`) to the panel.
   `attachment_store.py` keeps files owner-only until the task ends. `check_schedule.py`
