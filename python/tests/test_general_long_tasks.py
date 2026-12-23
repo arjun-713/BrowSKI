@@ -232,6 +232,7 @@ async def test_one_hosted_decision_follows_and_reads_several_pages(
         link = f'<a href="p{number + 1}.html">Next page</a>' if number < 3 else ""
         (tmp_path / f"p{number}.html").write_text(
             f"<h1>Page {number}</h1><p>Item cost ${number}1.50</p>{'<br>' * 200}{link}"
+            '<a href="p1.html">Next series</a>'
         )
     follow: Action = {"visit_pages": {"stops": ["next", "Next page"], "read_pages": True}}
     model = OfflineModel(
@@ -247,6 +248,30 @@ async def test_one_hosted_decision_follows_and_reads_several_pages(
     assert result.status is EngineStatus.COMPLETED, result.model_dump()
     assert result.steps == 3 and result.action_count == 3 and result.local_decisions == 1
     assert all(f"Item cost ${n}1.50" in bodies[2] for n in (1, 2, 3))
+
+
+async def test_a_broken_local_model_is_tried_once_and_its_reason_is_reported(
+    article_site: str, tmp_path: Path
+) -> None:
+    (tmp_path / "links.html").write_text(
+        '<a href="botany.html">Plants one</a><a href="p2.html">Plants two</a>'
+    )
+    calls = 0
+
+    class Broken(_FirstMatch):
+        async def predict(self, request: FastRequest) -> FastDecision:
+            nonlocal calls
+            calls += 1
+            raise RuntimeError("Laya inference process exited.")
+
+    follow: Action = {"visit_pages": {"stops": ["plants"]}}
+    model = OfflineModel(
+        [_open(f"{article_site}/links.html"), follow, follow, _done("Nothing", success=False)]
+    )
+    result, events = await _run(model, local_provider=Broken())
+    failed = [e for e in events if e.kind == "browser_failed" and e.operation == "visit_pages"]
+    assert calls == 1 and result.local_decisions == 0
+    assert len(failed) == 2 and all("plants" in str(event.error) for event in failed)
 
 
 async def test_following_links_still_needs_approval_for_a_risky_target(

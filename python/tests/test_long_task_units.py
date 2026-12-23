@@ -11,7 +11,7 @@ import pytest
 from browser_agent.engines.evidence import EvidenceLog, answer_values
 from browser_agent.engines.general_inference import InferenceMeter, classify_failure
 from browser_agent.engines.local_path import (
-    _exact_match,  # pyright: ignore[reportPrivateUsage]
+    _named_match,  # pyright: ignore[reportPrivateUsage]
     _shortlist,  # pyright: ignore[reportPrivateUsage]
     _Target,  # pyright: ignore[reportPrivateUsage]
 )
@@ -147,9 +147,19 @@ def test_local_link_choice_is_deterministic_when_one_name_matches() -> None:
         _Target(3, "Save", "button", ""),
         _Target(4, "Save", "button", ""),
     ]
-    assert _exact_match(" next ", targets) == targets[0]
-    assert _exact_match("mystery", targets) is None, "two destinations need a decision"
-    assert _exact_match("save", targets) is None, "two buttons need a decision"
+    assert _named_match(" next ", targets) == targets[0]
+    assert _named_match("mystery", targets) is None, "two destinations need a decision"
+    assert _named_match("save", targets) is None, "two buttons need a decision"
+    arrows = [
+        _Target(0, "Next →", "link", "https://x.test/2"),
+        _Target(1, "Next of kin", "link", "https://x.test/kin"),
+        _Target(2, "»", "link", "https://x.test/9"),
+        _Target(3, "Albert Einstein (about)", "link", "https://x.test/einstein"),
+    ]
+    assert _named_match("next", arrows) == arrows[0], "the same name beats a longer one"
+    assert _named_match("»", arrows) == arrows[2]
+    assert _named_match("Einstein about", arrows) == arrows[3]
+    assert _named_match("previous", arrows) is None
     many = [_Target(n, f"Item {n}", "link", "") for n in range(300)]
     many.append(_Target(300, "Next page", "link", ""))
     chosen = _shortlist("next page", many)

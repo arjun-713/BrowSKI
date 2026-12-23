@@ -174,7 +174,13 @@ class GeneralRun:
         return self.policy.redact(self.policy.public_goal)[:500] or None
 
     async def _action_event(
-        self, kind: str, operation: str, label: str, url: str | None, verified: bool | None
+        self,
+        kind: str,
+        operation: str,
+        label: str,
+        url: str | None,
+        verified: bool | None,
+        error: str | None,
     ) -> None:
         page_url = url if is_http_url(url) else None
         # Count executed actions (as Fast does); refused or failed ones changed nothing.
@@ -188,6 +194,7 @@ class GeneralRun:
             detail=self._goal_detail,
             page_url=page_url,
             verified=verified,
+            error=error,
         )
 
     async def _approve(self, request: ActionApproval) -> bool:

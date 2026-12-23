@@ -5,9 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from browser_agent.engines.browser_use_runtime import is_http_url, read_page_evidence
 from browser_agent.engines.evidence import EvidenceLog
@@ -74,6 +73,18 @@ _SECTION_APPROVAL_STATE = """() => {
 }"""
 
 
+class ActionNotifier(Protocol):
+    async def __call__(
+        self,
+        kind: str,
+        operation: str,
+        label: str,
+        url: str | None,
+        verified: bool | None,
+        error: str | None,
+    ) -> None: ...
+
+
 @dataclass
 class InteractionPolicy:
     goal: str
@@ -85,7 +96,7 @@ class InteractionPolicy:
     source: SourceTransfer | None = None
     model_authored: bool = False
     public_goal: str = ""
-    notify: Callable[[str, str, str, str | None, bool | None], Awaitable[None]] | None = None
+    notify: ActionNotifier | None = None
     secrets: set[str] = field(default_factory=set[str])
     search_engine: str = "google"
     last_action: str | None = None
@@ -112,7 +123,13 @@ class InteractionPolicy:
         return text
 
     async def event(
-        self, kind: str, operation: str, label: str, url: str | None, verified: bool | None = None
+        self,
+        kind: str,
+        operation: str,
+        label: str,
+        url: str | None,
+        verified: bool | None = None,
+        error: str | None = None,
     ) -> None:
         if self.notify is not None:
             await self.notify(
@@ -121,6 +138,7 @@ class InteractionPolicy:
                 self.redact(label)[:160],
                 self.redact(url) if url else None,
                 verified,
+                self.redact(error)[:300] if error else None,
             )
 
 
@@ -627,6 +645,7 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 label,
                 url,
                 False if result.error else True if verified is True else None,
+                result.error,
             )
             return result
 

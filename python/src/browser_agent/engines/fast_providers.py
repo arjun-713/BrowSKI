@@ -37,7 +37,11 @@ class LayaFastProvider:
                 if not self._process.is_alive():
                     raise RuntimeError("Laya inference process exited.")
                 await asyncio.sleep(0.02)
-            value = self._connection.recv()
+            try:
+                value = self._connection.recv()
+            except (EOFError, OSError) as error:
+                # A worker that dies closes its pipe, which also reads as "ready".
+                raise RuntimeError("Laya inference process exited.") from error
         if not isinstance(value, dict) or "error" in value:
             raise RuntimeError("Laya inference failed; no browser action authorized.")
         return cast(dict[str, Any], value)

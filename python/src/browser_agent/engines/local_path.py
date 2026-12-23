@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -23,6 +24,8 @@ from browser_agent.engines.fast_contract import (
     Operation,
     build_request,
 )
+
+logger = logging.getLogger(__name__)
 
 MAX_STOPS = 12
 _MAX_CANDIDATES = 120
@@ -115,18 +118,32 @@ async def read_page_text(page: Any) -> PageText:
     return PageText.model_validate_json(await page.evaluate(_READ_PAGE))
 
 
+def _word_list(text: str) -> list[str]:
+    return re.findall(r"\w+", text.casefold())
+
+
 def _words(text: str) -> set[str]:
-    return set(re.findall(r"\w+", text.casefold()))
+    return set(_word_list(text))
 
 
-def _exact_match(description: str, targets: list[_Target]) -> _Target | None:
-    """One unambiguous visible name needs no model decision."""
-    wanted = " ".join(description.casefold().split())
-    matches = [target for target in targets if target.label.casefold() == wanted]
+def _same_place(matches: list[_Target]) -> bool:
     destinations = {target.href for target in matches}
-    if len(matches) == 1 or (matches and len(destinations) == 1 and destinations != {""}):
-        return matches[0]
-    return None
+    return len(matches) == 1 or (len(destinations) == 1 and destinations != {""})
+
+
+def _named_match(description: str, targets: list[_Target]) -> _Target | None:
+    """The only link its words can mean needs no model decision.
+
+    Arrows and punctuation do not count, so "next" names "Next →". The same name
+    beats a longer one that contains it; two different destinations stay undecided.
+    """
+    wanted = _word_list(description)
+    if not wanted:
+        same = [target for target in targets if target.label == description.strip()]
+        return same[0] if same and _same_place(same) else None
+    same = [target for target in targets if _word_list(target.label) == wanted]
+    matches = same or [t for t in targets if set(wanted) <= _words(t.label)]
+    return matches[0] if matches and _same_place(matches) else None
 
 
 def _shortlist(description: str, targets: list[_Target]) -> list[_Target]:
@@ -142,6 +159,7 @@ class LocalPathRunner:
     def __init__(self, provider: FastDecisionProvider, record_page: RecordPage) -> None:
         self._provider = provider
         self._record_page = record_page
+        self._model_failed = False
         self.decisions = 0
 
     async def aclose(self) -> None:
@@ -231,9 +249,9 @@ class LocalPathRunner:
             _Target(int(item["position"]), item["label"], item["role"], item["href"])
             for item in cast(list[dict[str, Any]], raw)
         ]
-        exact = _exact_match(description, targets)
-        if exact is not None or not targets:
-            return exact
+        named = _named_match(description, targets)
+        if named is not None or not targets or self._model_failed:
+            return named
         shortlist = {f"n{target.position}": target for target in _shortlist(description, targets)}
         observation = FastObservation(
             id=page.url,
@@ -251,9 +269,15 @@ class LocalPathRunner:
                 for identity, target in shortlist.items()
             ),
         )
-        decision = await self._provider.predict(
-            build_request(f"Click: {description}", observation, allow_done=False)
-        )
+        try:
+            decision = await self._provider.predict(
+                build_request(f"Click: {description}", observation, allow_done=False)
+            )
+        except (RuntimeError, ValueError, OSError) as error:
+            # A model that cannot run would cost its full start-up time on every stop.
+            self._model_failed = True
+            logger.warning("Local link choice is off for this task: %s", type(error).__name__)
+            return None
         self.decisions += 1
         if decision.operation is not Operation.CLICK or decision.candidate_id is None:
             return None
