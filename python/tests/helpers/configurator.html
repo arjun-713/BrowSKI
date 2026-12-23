@@ -1,0 +1,64 @@
+<!doctype html><title>Configure Laptop</title>
+<nav><a href="#">Laptops ₹1.00</a></nav>
+<h1>Laptop</h1><p id="total">From ₹1,000.00</p>
+<style>
+  input[type=radio] { position: absolute; width: 1px; height: 1px; opacity: 0 }
+  .closed { display: none }
+</style>
+<main id="shop"></main>
+<fieldset hidden><legend>Compare the models</legend>
+  <label><input type="radio" name="compare" checked>Other laptop</label>
+  <label><input type="radio" name="compare">Another laptop</label></fieldset>
+<fieldset hidden><legend>Compare the models</legend>
+  <label><input type="radio" name="compare2" checked>Third laptop</label>
+  <label><input type="radio" name="compare2">Fourth laptop</label></fieldset>
+<button id="basket" onclick="document.title = 'BOUGHT'">Add to basket</button>
+<script>
+  const base = 1000;
+  const groups = [
+    {name: 'size', title: 'Size. Pick one.', options: [['14-inch', 0], ['16-inch', 500]]},
+    {name: 'colour', title: 'Colour', options: [['Black', 0], ['Silver', 0], ['Gold', 40]],
+      silent: true},
+    {name: 'memory', title: 'Memory', closed: true, chosen: 0,
+      options: [['16GB', 0], ['24 GB', 200], ['32GB', 400]]},
+    {name: 'plan', title: 'Protection', options: [['No protection plan', 0], ['Plan', 90]]},
+  ];
+  const chosen = {};
+  const price = value => '₹' + value.toLocaleString('en-IN', {minimumFractionDigits: 2});
+  function total() {
+    return groups.reduce((sum, group) =>
+      sum + (group.name in chosen ? group.options[chosen[group.name]][1] : 0), base);
+  }
+  function note(group, index) {
+    if (group.silent) return '';
+    const extra = group.options[index][1];
+    if (!group.closed) return group.name === 'plan' ? (extra ? `+ ${price(extra)}` : '') :
+      `From ₹90.00/mo. or ${price(base + extra)}`;
+    // Like Apple: prices are relative to the option that is chosen now.
+    const gap = extra - group.options[chosen[group.name] ?? group.chosen][1];
+    return gap === 0 ? 'Included' : `${gap > 0 ? '+' : '−'} ${price(Math.abs(gap))}`;
+  }
+  function draw() {
+    let open = true;
+    document.querySelector('#shop').innerHTML = groups.map(group => {
+      const enabled = open && (!group.closed || 'colour' in chosen);
+      if (group.closed && 'colour' in chosen && !(group.name in chosen))
+        chosen[group.name] = group.chosen;
+      open = open && group.name in chosen;
+      return `<fieldset class="${group.closed ? 'closed' : ''}"><legend>${group.title}</legend>` +
+        group.options.map(([name], index) => `<div><input type="radio" name="${group.name}"
+          id="${group.name}${index}" ${chosen[group.name] === index ? 'checked' : ''}
+          ${enabled ? '' : 'disabled'} onchange="pick('${group.name}', ${index})">
+          <label for="${group.name}${index}"><span>${name}</span>
+          <span>${note(group, index)}</span></label></div>`).join('') + '</fieldset>';
+    }).join('');
+  }
+  function pick(name, index) {
+    chosen[name] = index;
+    draw();
+    // The price arrives after the option already looks chosen.
+    setTimeout(() => { document.querySelector('#total').textContent = `Total ${price(total())}`; },
+      600);
+  }
+  draw();
+</script>

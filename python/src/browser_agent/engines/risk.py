@@ -101,6 +101,14 @@ def _label_risk(label: str) -> Risk | None:
     return None
 
 
+def _opens_shop_page(target: RiskTarget) -> bool:
+    """A link such as "Buy iPhone 18 Pro" that opens a product page and orders nothing."""
+    label = _normalize(target.aria_label or target.text)
+    return target.href.startswith(("https://", "http://")) and bool(
+        re.match(r"^buy\W+(?!(?:it )?now\b|again\b|with\b|1 click\b|one click\b)\w", label)
+    )
+
+
 def classify_risk(action: str, target: RiskTarget, *, keys: str = "") -> Risk | None:
     """Classify an action using live target/form context, without inspecting input text."""
     if action in {"input", "select_dropdown", "send_keys"}:
@@ -117,6 +125,8 @@ def classify_risk(action: str, target: RiskTarget, *, keys: str = "") -> Risk | 
     labels = (target.text, target.aria_label, target.title)
     if target.tag in {"button", "input"}:
         labels += (target.value,)
+    if is_link and _opens_shop_page(target):
+        return None
     for label in labels:
         if risk := _label_risk(label):
             return risk

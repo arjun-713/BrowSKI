@@ -150,3 +150,21 @@ def test_fresh_context(action: str, target: RiskTarget, keys: str, category: str
 )
 def test_context_negatives(action: str, target: RiskTarget, keys: str) -> None:
     assert classify_risk(action, target, keys=keys) is None
+
+
+@pytest.mark.parametrize(
+    ("label", "risky"),
+    [
+        ("Buy - iPhone 18 Pro & iPhone 18 Pro Max", False),
+        ("Buy Galaxy S26 Ultra", False),
+        ("Buy now", True),
+        ("Buy it now", True),
+        ("Buy with 1-Click", True),
+        ("Buy", True),
+    ],
+)
+def test_a_link_to_a_shop_page_is_not_a_purchase(label: str, risky: bool) -> None:
+    link = RiskTarget(text=label, tag="a", href="https://shop.example/product")
+    assert (classify_risk("click", link) is not None) is risky
+    # A button can order something, whatever it is called.
+    assert classify_risk("click", RiskTarget(text=label, tag="button")) is not None

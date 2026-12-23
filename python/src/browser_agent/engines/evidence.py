@@ -36,6 +36,7 @@ _MAX_RANKING_CHARS = 2_500
 _MAX_TABLES = 3
 _MAX_COUNTS = 8
 _MAX_COUNT_CHARS = 1_000
+_MAX_CONFIGURATIONS = 6
 _MAX_JUDGED_TABLE_CHARS = 9_000
 
 _VALUE = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?(?![\w])")
@@ -92,6 +93,7 @@ class EvidenceLog:
         self._rankings: list[str] = []
         self._tables: list[str] = []
         self._counts: list[str] = []
+        self._configurations: list[str] = []
 
     def record_page(self, url: str, title: str, text: str) -> bool:
         """Keep the page; true when its address was already opened in this task."""
@@ -116,6 +118,11 @@ class EvidenceLog:
         self._action_count += 1
         self._actions.append(f"{label} ({url})" if url else label)
         del self._actions[:-_MAX_ACTIONS]
+
+    def record_configuration(self, record: str) -> None:
+        """Product options and prices that code set and read back from the page."""
+        self._configurations.append(record)
+        del self._configurations[:-_MAX_CONFIGURATIONS]
 
     def _latest_pages(self) -> list[PageLines]:
         """The newest version of every observed address."""
@@ -144,7 +151,9 @@ class EvidenceLog:
 
     def _find(self, value: str, line: str) -> _Sighting | None:
         words = {word.casefold() for word in _WORD.findall(line)}
-        pattern = re.compile(rf"(?<![\d.]){re.escape(value)}(?!\d|\.\d)")
+        # 263,900 in an answer is the ₹263900.00 on the page, and the other way round.
+        value = re.sub(r"(?<=\d{3})\.0+$", "", value)
+        pattern = re.compile(rf"(?<![\d.]){re.escape(value)}(?:\.0+)?(?!\d|\.\d)")
         best: _Sighting | None = None
         for page in reversed(self._pages.values()):
             if value not in page.text:
@@ -177,6 +186,9 @@ class EvidenceLog:
         if self._counts:
             lines.append("Text counts computed by code from the observed pages (reliable):")
             lines.extend(self._counts)
+        if self._configurations:
+            lines.append("Product options set and read back by code, newest last (reliable):")
+            lines.extend(self._configurations)
         for value, line in answer_values(answer):
             sighting = self._find(value, line)
             lines.append(
