@@ -24,11 +24,11 @@ export function ConfirmationCard({
   const [responded, setResponded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const opened = useRef(Date.now());
-  const fallbackDeadline = useRef(opened.current + 60_000);
-  const parsedDeadline = approval.expiresAt
-    ? Date.parse(approval.expiresAt)
-    : fallbackDeadline.current;
-  const deadline = Number.isFinite(parsedDeadline) ? parsedDeadline : 0;
+  // Without a deadline the runtime waits until it is answered. An unreadable one
+  // counts as expired, so a damaged message can never authorize an action.
+  const timed = approval.expiresAt !== undefined;
+  const parsedDeadline = timed ? Date.parse(approval.expiresAt!) : Infinity;
+  const deadline = Number.isNaN(parsedDeadline) ? 0 : parsedDeadline;
   const remaining = Math.max(0, Math.ceil((deadline - now) / 1000));
   const expired = remaining === 0;
   const approvalWindow = Math.max(1, deadline - opened.current);
@@ -66,21 +66,25 @@ export function ConfirmationCard({
       <div className="approval-head">
         <Icon name="info" size={18} />
         <h2 id="approval-heading">{action ? `${action}?` : approval.title}</h2>
-        <span
-          className="approval-countdown"
-          role="timer"
-          aria-label={
-            expired
-              ? "Approval expired"
-              : `Approval expires in ${formatDuration(remaining * 1000)}`
-          }
-        >
-          {expired ? "Expired" : formatCountdown(remaining)}
-        </span>
+        {timed && (
+          <span
+            className="approval-countdown"
+            role="timer"
+            aria-label={
+              expired
+                ? "Approval expired"
+                : `Approval expires in ${formatDuration(remaining * 1000)}`
+            }
+          >
+            {expired ? "Expired" : formatCountdown(remaining)}
+          </span>
+        )}
       </div>
-      <div className="approval-drain" aria-hidden="true">
-        <span style={{ transform: `scaleX(${left})` }} />
-      </div>
+      {timed && (
+        <div className="approval-drain" aria-hidden="true">
+          <span style={{ transform: `scaleX(${left})` }} />
+        </div>
+      )}
       {!action && <p>{approval.summary}</p>}
       {(host || target) && (
         <p className="approval-site">

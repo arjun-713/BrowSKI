@@ -60,6 +60,10 @@ class TaskControl:
         pending[1].set_result(approved)
         return True
 
+    @property
+    def approval_wait_seconds(self) -> float:
+        return self._approval_wait_seconds
+
     async def request_approval(
         self, request: ActionApproval, *, wait_seconds: float | None = None
     ) -> bool:

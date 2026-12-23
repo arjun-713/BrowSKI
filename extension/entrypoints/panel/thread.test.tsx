@@ -242,6 +242,25 @@ describe("task thread", () => {
     expect(onRespond).not.toHaveBeenCalled();
   });
 
+  it("keeps an approval open for as long as the runtime waits", () => {
+    vi.useFakeTimers({ now: Date.parse("2026-10-22T10:00:00Z") });
+    const onRespond = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(
+      <ConfirmationCard
+        approval={{ ...approval, expiresAt: "2026-10-22T10:30:00Z" }}
+        busy={false}
+        onRespond={onRespond}
+      />,
+    );
+    act(() => vi.advanceTimersByTime(10 * 60_000));
+    expect(screen.getByRole("timer").textContent).toBe("20:00");
+    rerender(<ConfirmationCard approval={approval} busy={false} onRespond={onRespond} />);
+    act(() => vi.advanceTimersByTime(60 * 60_000));
+    expect(screen.queryByRole("timer")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Approve action" }));
+    expect(onRespond).toHaveBeenCalledWith(approval, true);
+  });
+
   it("switches send to Stop while running, preserving next-task drafting", async () => {
     const onDispatch = vi.fn().mockResolvedValue({});
     render(

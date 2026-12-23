@@ -42,8 +42,11 @@ control surface for the local BROWSKI runtime.
   contents of arbitrary tabs. PDF/image interpretation and website file uploads
   are outside this UI capability.
 - Public step goals are visible and expandable; hidden reasoning is never shown.
-- Drafts and up to twelve recent result receipts stay in panel memory. Closing
-  the panel clears them. Run again restores a draft for review and sending.
+- Up to twelve recent result receipts stay in Chrome's in-memory session storage: they
+  survive closing the panel, not closing Chrome. Drafts stay in panel memory. Run again
+  restores a draft for review and sending.
+- Long tasks may outlive the open panel. The toolbar icon says when an approval is
+  needed or an unseen result is ready.
 - UI fixtures and screenshots validate presentation and controls, not live-model
   reliability or correct completion of arbitrary tasks.
 

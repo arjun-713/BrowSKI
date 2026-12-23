@@ -19,8 +19,8 @@ npm run lint
 
 Load the unpacked output from `.output/chrome-mv3` using `chrome://extensions`.
 The toolbar action opens the side panel. The panel connects to the Native
-Messaging host `com.browski.runtime` when requested by the user, or when the
-non-sensitive auto-connect preference is enabled.
+Messaging host `com.browski.runtime` when it opens, unless that is turned off in
+Settings. Connecting is local and makes no provider request.
 
 ## Agent panel
 
@@ -44,10 +44,12 @@ calls; providers never silently switch. Password/card entry, purchases, sending,
 deletion and account/security changes require approval. Runtime policy owns
 the classification and freshness checks.
 
-History holds at most twelve result receipts for the open panel session.
-Closing the panel clears this list. Run again restores the full submitted task
+History holds at most twelve result receipts in Chrome's in-memory session storage.
+They survive closing the panel and are cleared when Chrome closes. The toolbar icon
+shows `!` when an action needs approval and `1` when a result has not been seen.
+Run again restores the full submitted task
 as a draft for review and Send; optional URL/heading checks must be reviewed
-again. Results render text, simple lists and safe HTTP(S) links without HTML
+again. Results render Markdown text, lists, tables, code and safe HTTP(S) links without HTML
 injection. The panel follows the system light/dark theme and reduced motion.
 
 ## Protocol and host status

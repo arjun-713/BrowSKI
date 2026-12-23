@@ -46,7 +46,8 @@ export function useRuntimeConnection() {
       .catch(() => undefined);
 
     void chrome.storage.local.get("autoConnectNativeHost").then((value) => {
-      const enabled = value.autoConnectNativeHost === true;
+      // Connecting is local and free, so only an explicit choice turns it off.
+      const enabled = value.autoConnectNativeHost !== false;
       setAutoConnect(enabled);
       if (enabled) {
         void chrome.runtime.sendMessage({ type: "host.connect" }).catch(() => undefined);

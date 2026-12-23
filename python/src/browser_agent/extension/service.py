@@ -12,7 +12,7 @@ import secrets
 import stat
 import uuid
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -66,6 +66,18 @@ class BridgeServiceError(RuntimeError):
 # Mirrors MAX_TIMELINE_EVENTS in extension/src/timeline.ts.
 _MAX_TIMELINE_EVENTS = 400
 _MAX_SNAPSHOT_EVENT_BYTES = 800_000
+
+
+_APPROVAL_VERBS = {
+    "input": "Type into",
+    "select_dropdown": "Choose in",
+    "send_keys": "Press a key in",
+}
+
+
+def _approval_question(action: str, target: str) -> str:
+    verb = _APPROVAL_VERBS.get(action) or action.replace("_", " ").capitalize()
+    return f"{verb} “{' '.join(target.split())}”"
 
 
 def _fitting_events(events: list[dict[str, object]]) -> list[dict[str, object]]:
@@ -885,6 +897,9 @@ class ExtensionBridgeService:
                     "target": request.target,
                     "reason": request.reason or "This action needs your approval.",
                 },
+                wait_seconds=(
+                    self._engine_control.approval_wait_seconds if self._engine_control else None
+                ),
             )
         await self._send_runtime_status(writer)
 
@@ -1358,6 +1373,8 @@ class ExtensionBridgeService:
         approval_id: str,
         session_id: str,
         details: dict[str, str],
+        *,
+        wait_seconds: float | None = None,
     ) -> None:
         action = details.get("action", "high-risk action")
         target = details.get("target", "the browser page")
@@ -1370,7 +1387,15 @@ class ExtensionBridgeService:
                 f"Target: {target}. Reason: {reason}. Review the browser page before approving."
             )[:500],
             "risk": "high",
+            "details": {
+                "action": _approval_question(action, target)[:160],
+                "reason": reason[:300],
+            },
         }
+        if wait_seconds is not None:
+            # The panel must offer the action for as long as the engine waits for it.
+            deadline = datetime.now(UTC) + timedelta(seconds=wait_seconds)
+            approval["expiresAt"] = deadline.isoformat()
         self._pending_approval = approval
         await _write_native_frame(
             writer,

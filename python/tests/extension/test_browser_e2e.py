@@ -26,6 +26,14 @@ from browser_agent.extension.service import ExtensionBridgeService
 from browser_agent.reasoning import ReasoningProvider
 
 from .full_demo_reasoner import FullDemoReasoner
+from .panel_controls import (
+    close_settings,
+    open_settings,
+    save_settings,
+    send_task,
+    stamp,
+    wait_until_connected,
+)
 from .scripted_reasoner import ScriptedReasoner
 
 pytestmark = [
@@ -147,7 +155,7 @@ async def attached_harness(
     configuration = default_config.read_text().replace('mode = "shadow"', 'mode = "disabled"')
     if starting_engine == "legacy":
         configuration = configuration.replace('engine = "general"', 'engine = "legacy"')
-    else:
+    elif starting_engine == "fast":
         configuration = configuration.replace('engine = "general"', 'engine = "fast"')
         import json
 
@@ -222,16 +230,17 @@ async def attached_harness(
             await demo_page.goto(demo_url)
             panel_page = await context.new_page()
             await panel_page.goto(f"chrome-extension://{extension_id}/panel.html")
-            await expect(
-                panel_page.get_by_role("heading", name="Browser companion")
-            ).to_be_visible()
+            await wait_until_connected(panel_page)
 
-            await panel_page.get_by_role("button", name="Connect runtime host").click()
-            await expect(panel_page.get_by_role("button", name="Disconnect host")).to_be_visible(
-                timeout=10_000
-            )
-
-            if starting_engine == "fast":
+            if starting_engine != "legacy":
+                # General works in the tab the user is looking at.
+                await worker.evaluate(
+                    """async (url) => {
+                      const [tab] = await chrome.tabs.query({url: url + '*'});
+                      await chrome.tabs.update(tab.id, { active: true });
+                    }""",
+                    demo_url,
+                )
                 try:
                     yield ProductHarness(service, demo_page, panel_page, credentials, config_path)
                 finally:
@@ -248,6 +257,7 @@ async def attached_harness(
                 }""",
                 demo_url,
             )
+            await open_settings(panel_page, advanced=True)
             await panel_page.get_by_role("button", name="Capture active tab").click()
             await expect(
                 panel_page.get_by_role(
@@ -274,6 +284,7 @@ async def attached_harness(
             )
             await expect(attached_tab).to_be_visible(timeout=10_000)
             await expect(attached_tab.get_by_text("attached", exact=True)).to_be_visible()
+            await close_settings(panel_page)
 
             try:
                 yield AttachedHarness(
@@ -344,6 +355,7 @@ async def test_attached_typing_is_verified_and_detach_clears_session(
     assert typed["verification"]["status"] == "SUCCESS", typed
     await expect(harness.demo.get_by_label("Full name")).to_have_value("Demo Applicant")
 
+    await open_settings(harness.panel, advanced=True)
     await harness.panel.get_by_role("button", name="Detach tab").click()
     await expect(harness.panel.get_by_role("button", name="Detach tab")).not_to_be_visible()
     await expect(harness.panel.get_by_role("button", name="Confirm and attach")).to_be_visible()
@@ -366,17 +378,16 @@ async def test_panel_settings_roundtrip_keeps_synthetic_key_out_of_browser_stora
     attached_harness: AttachedHarness,
 ) -> None:
     harness = attached_harness
-    await harness.panel.get_by_text("Settings and transport details", exact=True).click()
+    await open_settings(harness.panel, advanced=True)
     effort = harness.panel.get_by_label("Default reasoning effort")
     await expect(effort).to_be_enabled()
     await effort.select_option("none")
-    await harness.panel.get_by_role("button", name="Save runtime settings").click()
-    await expect(harness.panel.get_by_role("button", name="Save runtime settings")).to_be_disabled()
+    await save_settings(harness.panel)
     assert 'effort = "none"' in harness.config_path.read_text()
     assert harness.config_path.stat().st_mode & 0o077 == 0
 
     synthetic_key = "sk-fixture-only-never-valid-browski-secret-6821"
-    key_input = harness.panel.get_by_label("Configure key on this device")
+    key_input = harness.panel.locator("#openai-key")
     await key_input.fill(synthetic_key)
     await harness.panel.get_by_role("button", name="Save securely").click()
     await expect(key_input).to_have_value("")
@@ -472,21 +483,18 @@ async def test_full_multistep_demo_preserves_grounded_memory_and_stops_before_su
         'transfer "Reference code" from supporting page into "Supporting reference code". '
         "Return to the application and stop before final submission."
     )
-    await harness.panel.get_by_label("Task instruction").fill(instruction)
-    await harness.panel.get_by_role("button", name="Send task").click()
+    await send_task(harness.panel, instruction)
     await asyncio.wait_for(provider.deciding.wait(), timeout=15)
-    await harness.panel.get_by_role("button", name="Pause", exact=True).click()
+    await harness.panel.get_by_role("button", name="Pause task", exact=True).click()
     await asyncio.wait_for(pause_received.wait(), timeout=10)
     provider.release.set()
-    await expect(harness.panel.get_by_role("button", name="Resume", exact=True)).to_be_visible(
+    await expect(harness.panel.get_by_role("button", name="Resume task", exact=True)).to_be_visible(
         timeout=15_000
     )
     await expect(harness.demo.get_by_label("Full name")).to_have_value("")
-    await harness.panel.get_by_role("button", name="Resume", exact=True).click()
+    await harness.panel.get_by_role("button", name="Resume task", exact=True).click()
     try:
-        await expect(harness.panel.get_by_text("Task completed", exact=True)).to_be_visible(
-            timeout=90_000
-        )
+        await expect(stamp(harness.panel, "Verified")).to_be_visible(timeout=90_000)
     except AssertionError as error:
         raise AssertionError(
             {
@@ -508,9 +516,6 @@ async def test_full_multistep_demo_preserves_grounded_memory_and_stops_before_su
     assert len(await harness.browser.tabs()) == 2
     assert any(context.memory.authorized_transfer_evidence for context in provider.contexts)
     assert not any(context.observation.active_tab is None for context in provider.contexts)
-    await expect(
-        harness.panel.get_by_text("Verified browser result", exact=True).first
-    ).to_be_visible()
     artifacts = Path("/tmp/browski-product-ui")
     await asyncio.to_thread(artifacts.mkdir, parents=True, exist_ok=True)
     for width in (440, 320):
@@ -544,21 +549,20 @@ async def test_sidepanel_task_pauses_resumes_and_streams_verified_events(
     artifact_dir = Path(os.environ.get("BROWSKI_UI_ARTIFACTS", str(tmp_path)))
     await asyncio.to_thread(artifact_dir.mkdir, parents=True, exist_ok=True)
     await harness.panel.set_viewport_size({"width": 390, "height": 844})
-    await harness.panel.get_by_label("Task instruction").fill("Continue to role details.")
-    await harness.panel.get_by_role("button", name="Send task").click()
+    await send_task(harness.panel, "Continue to role details.")
     await asyncio.wait_for(provider.deciding.wait(), timeout=15)
     await expect(harness.demo.locator("#browski-page-activity")).to_be_visible()
     await harness.demo.screenshot(path=str(artifact_dir / "page-running.png"))
     await harness.panel.screenshot(path=str(artifact_dir / "panel-running.png"))
-    await harness.panel.get_by_role("button", name="Pause", exact=True).click()
+    await harness.panel.get_by_role("button", name="Pause task", exact=True).click()
     await asyncio.wait_for(pause_received.wait(), timeout=10)
     provider.release.set()
-    await expect(harness.panel.get_by_role("button", name="Resume", exact=True)).to_be_visible(
+    await expect(harness.panel.get_by_role("button", name="Resume task", exact=True)).to_be_visible(
         timeout=15_000
     )
     await expect(harness.demo.locator("#browski-page-activity")).to_have_count(0)
     await expect(harness.demo.get_by_role("heading", name="1. Contact details")).to_be_visible()
-    await harness.panel.get_by_role("button", name="Resume", exact=True).click()
+    await harness.panel.get_by_role("button", name="Resume task", exact=True).click()
     try:
         await expect(harness.demo.get_by_role("heading", name="2. Role details")).to_be_visible(
             timeout=20_000
@@ -566,10 +570,7 @@ async def test_sidepanel_task_pauses_resumes_and_streams_verified_events(
     except AssertionError as error:
         # All task/page values here are synthetic local fixture data.
         raise AssertionError(await harness.panel.locator("main").inner_text()) from error
-    await expect(harness.panel.get_by_text("Task completed", exact=True)).to_be_visible(
-        timeout=20_000
-    )
-    await expect(harness.panel.get_by_text("Verified browser result", exact=True)).to_be_visible()
+    await expect(stamp(harness.panel, "Verified")).to_be_visible(timeout=20_000)
 
     await expect(harness.demo.locator("#browski-page-activity")).to_have_count(0)
 
@@ -585,11 +586,10 @@ async def test_sidepanel_stop_cancels_decision_without_clicking(
         blocked=True,
     )
     use_scripted_reasoner(monkeypatch, provider)
-    await harness.panel.get_by_label("Task instruction").fill("Continue to role details.")
-    await harness.panel.get_by_role("button", name="Send task").click()
+    await send_task(harness.panel, "Continue to role details.")
     await asyncio.wait_for(provider.deciding.wait(), timeout=15)
     await expect(harness.demo.locator("#browski-page-activity")).to_be_visible()
-    await harness.panel.get_by_role("button", name="Stop", exact=True).click()
+    await harness.panel.get_by_role("button", name="Stop task", exact=True).click()
     await asyncio.wait_for(provider.cancelled.wait(), timeout=10)
     await expect(harness.panel.get_by_text("Task stopped", exact=True)).to_be_visible(
         timeout=15_000
@@ -616,13 +616,13 @@ async def test_owned_session_loss_cancels_pending_decision(
         blocked=True,
     )
     use_scripted_reasoner(monkeypatch, provider)
-    await harness.panel.get_by_label("Task instruction").fill("Continue to role details.")
-    await harness.panel.get_by_role("button", name="Send task").click()
+    await send_task(harness.panel, "Continue to role details.")
     await asyncio.wait_for(provider.deciding.wait(), timeout=15)
     if disconnect == "tab_closed":
         await harness.demo.close()
     else:
-        await harness.panel.get_by_role("button", name="Disconnect host").click()
+        await open_settings(harness.panel)
+        await harness.panel.get_by_role("button", name="Disconnect runtime").click()
     await asyncio.wait_for(provider.cancelled.wait(), timeout=15)
     await asyncio.wait_for(_wait_for_detached(harness.service), timeout=15)
     await expect(harness.panel.get_by_role("button", name="Detach tab")).not_to_be_visible()
@@ -675,16 +675,15 @@ async def test_sidepanel_high_risk_denial_prevents_submission(
         pause_received.set()
 
     monkeypatch.setattr(AgentRuntime, "pause", record_pause)
-    await harness.panel.get_by_label("Task instruction").fill("Submit the demo application.")
-    await harness.panel.get_by_role("button", name="Send task").click()
+    await send_task(harness.panel, "Submit the demo application.")
     if pause_before_confirmation:
         await asyncio.wait_for(provider.deciding.wait(), timeout=15)
-        await harness.panel.get_by_role("button", name="Pause", exact=True).click()
+        await harness.panel.get_by_role("button", name="Pause task", exact=True).click()
         await asyncio.wait_for(pause_received.wait(), timeout=10)
         provider.release.set()
         try:
             await expect(
-                harness.panel.get_by_role("button", name="Resume", exact=True)
+                harness.panel.get_by_role("button", name="Resume task", exact=True)
             ).to_be_visible(timeout=15_000)
         except AssertionError as error:
             latest = provider.contexts[-1]
@@ -698,9 +697,9 @@ async def test_sidepanel_high_risk_denial_prevents_submission(
                     ],
                 }
             ) from error
-        await harness.panel.get_by_role("button", name="Resume", exact=True).click()
+        await harness.panel.get_by_role("button", name="Resume task", exact=True).click()
     try:
-        await expect(harness.panel.get_by_role("button", name="Deny action")).to_be_visible(
+        await expect(harness.panel.get_by_role("button", name="Decline")).to_be_visible(
             timeout=15_000
         )
     except AssertionError as error:
@@ -729,13 +728,11 @@ async def test_sidepanel_high_risk_denial_prevents_submission(
             }
         ) from error
     await expect(harness.demo.get_by_role("status")).not_to_contain_text("Submission is disabled")
-    await harness.panel.get_by_role("button", name="Deny action").click()
-    await expect(harness.panel.get_by_role("button", name="Deny action")).not_to_be_visible(
+    await harness.panel.get_by_role("button", name="Decline").click()
+    await expect(harness.panel.get_by_role("button", name="Decline")).not_to_be_visible(
         timeout=15_000
     )
-    await expect(
-        harness.panel.get_by_text("Task stopped without completion", exact=True)
-    ).to_be_visible(timeout=15_000)
+    await expect(stamp(harness.panel, "Not verified")).to_be_visible(timeout=15_000)
     await expect(harness.demo.get_by_role("status")).not_to_contain_text("Submission is disabled")
 
     await expect(harness.demo.locator("#browski-page-activity")).to_have_count(0)
@@ -753,8 +750,7 @@ async def test_sidepanel_explicit_approval_executes_only_the_pending_local_actio
         evidence="Submission is disabled in this demo",
     )
     use_scripted_reasoner(monkeypatch, provider)
-    await harness.panel.get_by_label("Task instruction").fill("Submit the local demo application.")
-    await harness.panel.get_by_role("button", name="Send task").click()
+    await send_task(harness.panel, "Submit the local demo application.")
     approve = harness.panel.get_by_role("button", name="Approve action")
     await expect(approve).to_be_visible(timeout=20_000)
     await expect(harness.demo.get_by_role("status")).not_to_contain_text("Submission is disabled")
@@ -762,9 +758,7 @@ async def test_sidepanel_explicit_approval_executes_only_the_pending_local_actio
     await expect(harness.demo.get_by_role("status")).to_have_text(
         "Submission is disabled in this demo. No data was sent.", timeout=20_000
     )
-    await expect(harness.panel.get_by_text("Task completed", exact=True)).to_be_visible(
-        timeout=20_000
-    )
+    await expect(stamp(harness.panel, "Verified")).to_be_visible(timeout=20_000)
     await expect(approve).not_to_be_visible()
 
 

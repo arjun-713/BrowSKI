@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
+from typing import Any
+
+import pytest
 
 from browser_agent.engines.contracts import EngineEvent
 from browser_agent.extension.engine_tasks import timeline_payload
@@ -81,3 +85,39 @@ def test_reconnect_snapshot_keeps_the_start_and_newest_events_within_chromes_lim
     assert len(json.dumps(fitting).encode()) < 900_000
     assert fitting[0]["sequence"] == 1 and fitting[-1]["sequence"] == 400
     assert _fitting_events(events[:3]) == events[:3] and _fitting_events([]) == []
+
+
+async def test_panel_approval_names_the_action_and_carries_the_real_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from browser_agent.engines.lifecycle import ActionApproval, TaskControl
+    from browser_agent.extension import service as service_module
+
+    frames: list[dict[str, Any]] = []
+
+    async def capture(_: object, frame: dict[str, Any]) -> None:
+        frames.append(frame)
+
+    async def ignore(_: object) -> None:
+        pass
+
+    monkeypatch.setattr(service_module, "_write_native_frame", capture)
+    service: Any = service_module.ExtensionBridgeService(tmp_path / "bridge.sock")
+    service._runtime_session = {"sessionId": "session", "status": "running"}
+    service._run_id = "run"
+    service._engine_control = TaskControl(
+        "general", "openai", ignore, approvals=ignore, approval_wait_seconds=1800
+    )
+    request = ActionApproval("click", " Submit  order", "Placing an order or payment")
+    await service._send_managed_approval(object(), request)
+    approval = next(f for f in frames if f["type"] == "runtime.approval.required")["payload"][
+        "approval"
+    ]
+    assert approval["details"] == {
+        "action": "Click “Submit order”",
+        "reason": "Placing an order or payment",
+    }
+    left = datetime.fromisoformat(approval["expiresAt"]) - datetime.now(UTC)
+    assert 1790 < left.total_seconds() <= 1800

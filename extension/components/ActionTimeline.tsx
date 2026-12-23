@@ -136,7 +136,7 @@ export function ActionTimeline({
 }
 
 const ACTION_ICONS: readonly (readonly [RegExp, IconName])[] = [
-  [/^search/, "search"],
+  [/^(search|looking up)/, "search"],
   [/^(typ|input|fill|enter|press)/, "type"],
   [/^(click|select)/, "click"],
   [/^scroll/, "scroll"],
@@ -144,7 +144,7 @@ const ACTION_ICONS: readonly (readonly [RegExp, IconName])[] = [
   [/^(checking|trying|page changed|reobserv)/, "refresh"],
   [/^(wait|openai is unavailable|task paused)/, "wait"],
   [/^visiting/, "link"],
-  [/^comparing/, "thought"],
+  [/^(comparing|compiling)/, "thought"],
   [/^prepared/, "file"],
   [/^(read|observ|extract)/, "read"],
   [/^(open|navigat|went back)/, "globe"],

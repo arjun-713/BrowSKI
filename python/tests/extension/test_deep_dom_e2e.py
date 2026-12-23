@@ -12,6 +12,7 @@ from browser_agent._types import BrowserAction, ElementRef
 from browser_agent.agent.luna_candidates import agent_observation
 from browser_agent.agent.safety import ActionRiskPolicy, RiskCategory
 from browser_agent.providers.privacy import ProviderBoundary
+from extension.panel_controls import stamp
 from extension.scripted_reasoner import ScriptedReasoner
 from extension.test_browser_e2e import AttachedHarness, use_scripted_reasoner
 
@@ -63,10 +64,7 @@ async def test_sidepanel_observes_and_acts_inside_nested_document(
     await expect(harness.demo.get_by_role("heading", name="Nested action verified")).to_be_visible(
         timeout=120_000
     )
-    await expect(harness.panel.get_by_text("Task completed", exact=True)).to_be_visible(
-        timeout=120_000
-    )
-    await expect(harness.panel.get_by_text("Verified browser result", exact=True)).to_be_visible()
+    await expect(stamp(harness.panel, "Verified")).to_be_visible(timeout=120_000)
     record_property("task_elapsed_ms", round((perf_counter() - started) * 1000))
 
     assert provider.contexts, "real browser observation must reach the decision provider"
