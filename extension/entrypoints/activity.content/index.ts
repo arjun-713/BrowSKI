@@ -1,5 +1,13 @@
+import {
+  AGENT_INPUT_CHANNEL,
+  isInputCue,
+  pointOf,
+  type Point,
+} from "../../src/agent-input";
 import { ACTIVITY_CHANNEL, type ActivityState } from "../../src/page-activity";
+import { isPlainRecord } from "../../src/protocol";
 import { CHECK_NOTICE_CHANNEL, isCheckNotice } from "../../src/planned-checks";
+import { CURSOR_STYLE, createAgentCursor } from "./agent-cursor";
 import { createCheckSlip } from "./check-slip";
 import "./style.css";
 
@@ -131,10 +139,12 @@ const STYLE = `
 function buildOverlay(onStop: () => void) {
   const host = document.createElement("div");
   host.id = "browski-page-activity";
+  // The agent must not read this overlay as page content or press its own Stop key.
+  host.setAttribute("data-browser-use-exclude", "true");
   // A closed shadow root keeps page scripts and styles away from the overlay.
   const root = host.attachShadow({ mode: "closed" });
   const style = document.createElement("style");
-  style.textContent = STYLE;
+  style.textContent = STYLE + CURSOR_STYLE;
   const layer = document.createElement("div");
   const glow = document.createElement("div");
   glow.className = "glow";
@@ -164,9 +174,11 @@ function buildOverlay(onStop: () => void) {
   });
   pill.append(led, text, stop);
   layer.append(glow, sweep, pill);
-  root.append(style, layer);
+  const cursor = createAgentCursor();
+  root.append(style, layer, cursor.layer);
   return {
     host,
+    cursor,
     render(state: ActivityState) {
       if (state === "idle") return;
       layer.dataset.state = state;
@@ -210,16 +222,38 @@ export default defineContentScript({
     }
     chrome.runtime.onMessage.addListener(onNotice);
 
-    function show(active: boolean, state: ActivityState): void {
+    function onInput(
+      message: { type?: unknown; cue?: unknown } | undefined,
+      sender: chrome.runtime.MessageSender,
+      respond: (shown: boolean) => void,
+    ): boolean {
+      if (
+        sender.id !== chrome.runtime.id ||
+        message?.type !== AGENT_INPUT_CHANNEL ||
+        !isInputCue(message.cue) ||
+        !overlay.host.isConnected
+      ) {
+        return false;
+      }
+      void overlay.cursor.play(message.cue).finally(() => respond(true));
+      return true;
+    }
+    chrome.runtime.onMessage.addListener(onInput);
+
+    function show(active: boolean, state: ActivityState, pointer?: Point): void {
       if (active) {
         overlay.render(state);
         if (!overlay.host.isConnected) document.documentElement.append(overlay.host);
+        overlay.cursor.restore(pointer);
       } else {
+        overlay.cursor.leave();
         overlay.host.remove();
       }
     }
 
-    function read(message: unknown): { active: boolean; state: ActivityState } | null {
+    function read(
+      message: unknown,
+    ): { active: boolean; state: ActivityState; pointer?: Point } | null {
       if (
         typeof message !== "object" ||
         message === null ||
@@ -236,7 +270,11 @@ export default defineContentScript({
         ["working", "approval", "paused", "idle"].includes(message.state)
           ? (message.state as ActivityState)
           : "working";
-      return { active: message.active, state };
+      const pointer =
+        "pointer" in message && isPlainRecord(message.pointer)
+          ? (pointOf(message.pointer) ?? undefined)
+          : undefined;
+      return { active: message.active, state, pointer };
     }
 
     let receivedUpdate = false;
@@ -252,12 +290,15 @@ export default defineContentScript({
       .sendMessage({ type: "activity.read" })
       .then((message) => {
         const activity = read(message);
-        if (!receivedUpdate && activity) show(activity.active, activity.state);
+        if (!activity) return;
+        if (receivedUpdate) overlay.cursor.restore(activity.pointer);
+        else show(activity.active, activity.state, activity.pointer);
       })
       .catch(() => show(false, "idle"));
     ctx.onInvalidated(() => {
       chrome.runtime.onMessage.removeListener(onMessage);
       chrome.runtime.onMessage.removeListener(onNotice);
+      chrome.runtime.onMessage.removeListener(onInput);
       slip.close();
       overlay.host.remove();
     });

@@ -21,6 +21,10 @@ This file records user-visible changes. BROWSKI is currently preparing version
   result appears on the page you are on, or as a notification. Planned checks are listed in
   the side panel and can be cancelled there (ADR-034, extension 0.4.6). Chrome asks for the
   new notification permission.
+- See the agent's own mouse and keyboard: an orange pointer glides to what it uses, a
+  fitted outline marks that element, and a small label shows the text and keys it types.
+  Passwords appear as dots. Your own mouse and keyboard stay yours (extension 0.4.7).
+- Fixed: the agent could see the on-page Stop key among the page's buttons.
 - The extension has its own icon.
 - Side panel 0.4.3: the answer leads when a task ends, answers render as real
   Markdown, long logs are counted and timed correctly, results survive closing the

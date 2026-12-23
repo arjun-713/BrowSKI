@@ -1,3 +1,4 @@
+import { SHOW_POINTER, boxOf, type AgentInput, type Box } from "./agent-input";
 import { PROTOCOL_VERSION, isPlainRecord } from "./protocol";
 
 /**
@@ -84,6 +85,8 @@ export type AgentRelayDependencies = {
     method: string,
     params: Record<string, unknown>,
   ) => Promise<unknown>;
+  /** Shows the agent's mouse and keyboard in the page. */
+  input: Pick<AgentInput, "observe" | "target" | "forget">;
   openSocket: (url: string) => RelaySocket;
   legacyAttached: () => boolean;
   onLeaseChanged: () => void;
@@ -117,6 +120,20 @@ export function isRelayHostMessage(value: unknown): value is RelayHostMessage {
     RELAY_URL.test(value.payload.url) &&
     (value.payload.background === undefined || isBackgroundPage(value.payload.background))
   );
+}
+
+/** The biggest part of an element: a link can wrap over several lines. */
+function largestBox(quads: unknown): Box | null {
+  let best: Box | null = null;
+  for (const quad of Array.isArray(quads) ? quads : []) {
+    if (!Array.isArray(quad) || quad.length !== 8) continue;
+    const xs = quad.filter((_, index) => index % 2 === 0).map(Number);
+    const ys = quad.filter((_, index) => index % 2 === 1).map(Number);
+    const [x, y] = [Math.min(...xs), Math.min(...ys)];
+    const box = boxOf({ x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y });
+    if (box && (!best || box.width * box.height > best.width * best.height)) best = box;
+  }
+  return best;
 }
 
 function isBackgroundPage(value: unknown): value is BackgroundPage {
@@ -321,8 +338,33 @@ export class AgentRelay {
       typeof message.sessionId === "string"
         ? { tabId, sessionId: message.sessionId }
         : { tabId };
+    if (method === SHOW_POINTER) {
+      if (!("sessionId" in target)) await this.showPointer(tabId, params);
+      return {};
+    }
+    this.dependencies.input.observe(tabId, "sessionId" in target, method, params);
     const result = await this.dependencies.sendCommand(target, method, params);
     return isPlainRecord(result) ? result : {};
+  }
+
+  /** Bring the next target into view and move the visible cursor there first. */
+  private async showPointer(tabId: number, params: Record<string, unknown>): Promise<void> {
+    const node = params.backendNodeId;
+    const box =
+      typeof node === "number" ? await this.elementBox(tabId, node) : boxOf(params.box);
+    if (box) await this.dependencies.input.target(tabId, box, params.press === true);
+  }
+
+  private async elementBox(tabId: number, backendNodeId: number): Promise<Box | null> {
+    const { sendCommand } = this.dependencies;
+    await sendCommand({ tabId }, "DOM.scrollIntoViewIfNeeded", { backendNodeId });
+    // The border box, whose corners the outline follows; wrapped links have several parts.
+    const parts = await sendCommand({ tabId }, "DOM.getContentQuads", { backendNodeId });
+    const quads = isPlainRecord(parts) && Array.isArray(parts.quads) ? parts.quads : [];
+    if (quads.length !== 1) return largestBox(quads);
+    const shape = await sendCommand({ tabId }, "DOM.getBoxModel", { backendNodeId });
+    const model = isPlainRecord(shape) && isPlainRecord(shape.model) ? shape.model : {};
+    return largestBox([model.border]) ?? largestBox(quads);
   }
 
   private async createAgentTab(
@@ -412,6 +454,7 @@ export class AgentRelay {
     const lease = this.lease;
     lease?.opened.delete(tabId);
     if (!lease?.tabs.delete(tabId)) return;
+    this.dependencies.input.forget(tabId);
     this.send({ type: "tabRemoved", tabId });
     this.dependencies.onLeaseChanged();
   }
@@ -427,6 +470,7 @@ export class AgentRelay {
     if (!lease) return;
     this.lease = null;
     clearInterval(lease.keepalive);
+    for (const tabId of lease.tabs) this.dependencies.input.forget(tabId);
     await Promise.all(
       [...lease.tabs].map((tabId) =>
         this.dependencies.detach(tabId).catch(() => undefined),

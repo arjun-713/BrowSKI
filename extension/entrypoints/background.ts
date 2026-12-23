@@ -8,6 +8,7 @@ import { createPanelMessageHandler } from "../src/panel-router";
 import { isTrustedPanelSender } from "../src/panel-sender";
 import { OwnedTabs } from "../src/owned-tabs";
 import { StartupGate, withStartupTimeout } from "../src/startup-gate";
+import { AgentInput } from "../src/agent-input";
 import { createActivityPublisher, pageActivity } from "../src/page-activity";
 import { canStartTask } from "../src/run-controls";
 import type { ExtensionSnapshot } from "../src/protocol";
@@ -78,6 +79,10 @@ const checkAlerts = new CheckAlerts({
   connected: () => ["connected", "connecting"].includes(snapshot.host),
 });
 
+const agentInput = new AgentInput((tabId, message) =>
+  chrome.tabs.sendMessage(tabId, message),
+);
+
 const agentRelay = new AgentRelay({
   activeTab: async () => {
     const window = await chrome.windows.getLastFocused({
@@ -108,6 +113,7 @@ const agentRelay = new AgentRelay({
   detach: (tabId) => chrome.debugger.detach({ tabId }),
   sendCommand: (target, method, params) =>
     chrome.debugger.sendCommand(target, method, params),
+  input: agentInput,
   openSocket: (url) => new WebSocket(url) as unknown as RelaySocket,
   legacyAttached: () => snapshot.attachment !== null,
   onLeaseChanged: publishSnapshot,
@@ -361,13 +367,14 @@ export default defineBackground(() => {
     ) {
       return false;
     }
-    respond(
-      pageActivity(
+    respond({
+      ...pageActivity(
         snapshot,
         ownedTabs.getByChromeTab(sender.tab.id),
         agentRelay.isLeasedTab(sender.tab.id),
       ),
-    );
+      pointer: agentInput.pointer(sender.tab.id),
+    });
     return false;
   });
   chrome.action.onClicked.addListener(async (tab) => {

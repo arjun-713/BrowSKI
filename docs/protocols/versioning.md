@@ -109,3 +109,10 @@ optional `attachments` on submit, `checks` in the snapshot, `check` in a result 
 in `relay.open`. Existing fields keep their meaning. An older extension or host rejects the new
 messages, so update both together. `checks.json` is private to the runtime: an unreadable file is
 ignored, and its plans are lost rather than guessed.
+
+## Visible cursor (extension 0.4.7)
+
+The runtime may send the relay command `Browski.showPointer` with `backendNodeId` or a viewport
+`box`, and `press`. The extension answers it itself and never forwards it to Chrome. It is
+decoration: an older extension, or a browser without the relay, reports an unknown command and the
+runtime ignores that.

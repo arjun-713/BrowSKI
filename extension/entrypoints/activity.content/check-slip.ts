@@ -84,6 +84,8 @@ export function createCheckSlip(actions: CheckSlipActions) {
     close();
     host = document.createElement("div");
     host.id = "browski-check-slip";
+    // A running agent must not take this for page content.
+    host.setAttribute("data-browser-use-exclude", "true");
     // Page scripts cannot read a closed shadow root, and the answer may be private.
     const root = host.attachShadow({ mode: "closed" });
     const style = document.createElement("style");

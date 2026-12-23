@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from pydantic import BaseModel
 
+from browser_agent.engines.agent_pointer import show_pointer
 from browser_agent.engines.attachments import (
     READ_ATTACHMENT_DESCRIPTION,
     AttachmentError,
@@ -678,6 +679,14 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                     }
                     action = cast(Any, type(action)).model_validate(safe_payload)
                     kwargs["sensitive_data"] = {"browski_sensitive": text}
+                if identity[1] == str(browser.agent_focus_target_id):
+                    # Before an approval too: the cursor rests on what it asks about.
+                    await show_pointer(
+                        browser,
+                        await page.session_id,
+                        backend_node_id=proposed.backend_node_id,
+                        press=operation in {"input", "select_dropdown"},
+                    )
                 risk = classify_risk(operation, target, keys=params.get("keys", ""))
                 if risk is not None:
                     # Bind the approval to the exact live node and page state.

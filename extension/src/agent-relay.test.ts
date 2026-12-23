@@ -74,6 +74,11 @@ function setup(
     attach: vi.fn(async () => undefined),
     detach: vi.fn(async () => undefined),
     sendCommand: vi.fn(async () => ({ result: { value: 2 } })),
+    input: {
+      observe: vi.fn(),
+      target: vi.fn(async () => undefined),
+      forget: vi.fn(),
+    },
     openSocket: vi.fn(() => socket),
     legacyAttached: vi.fn(() => false),
     onLeaseChanged: vi.fn(),
@@ -287,6 +292,45 @@ describe("AgentRelay", () => {
     expect(relay.active).toBe(false);
   });
 
+  it("marks the biggest part of a wrapped target without a page command", async () => {
+    const { relay, socket, dependencies } = setup();
+    await openLease(relay, socket);
+    dependencies.sendCommand.mockImplementation((async (_: unknown, method: string) =>
+      method === "DOM.getContentQuads"
+        ? {
+            quads: [
+              [0, 0, 10, 0, 10, 10, 0, 10],
+              [100, 50, 300, 50, 300, 90, 100, 90],
+            ],
+          }
+        : {}) as never);
+    const show = (id: number, extra: Record<string, unknown>) =>
+      socket.receive({
+        type: "command",
+        id,
+        tabId: 7,
+        method: "Browski.showPointer",
+        params: { backendNodeId: 4, press: true },
+        ...extra,
+      });
+    show(1, {});
+    await vi.waitFor(() =>
+      expect(dependencies.input.target).toHaveBeenCalledWith(
+        7,
+        { x: 100, y: 50, width: 200, height: 40 },
+        true,
+      ),
+    );
+    show(2, { sessionId: "embedded-site" });
+    await vi.waitFor(() =>
+      expect(socket.sent.filter((m) => m.type === "result")).toHaveLength(2),
+    );
+    expect(dependencies.input.target).toHaveBeenCalledOnce();
+    expect(
+      dependencies.sendCommand.mock.calls.map((call) => (call as unknown[])[1]),
+    ).toEqual(["DOM.scrollIntoViewIfNeeded", "DOM.getContentQuads"]);
+  });
+
   it("detaches every leased tab and keeps them open when the lease closes", async () => {
     const { relay, socket, dependencies } = setup();
     await openLease(relay, socket);
@@ -294,5 +338,6 @@ describe("AgentRelay", () => {
     await vi.waitFor(() => expect(relay.active).toBe(false));
     expect(dependencies.detach).toHaveBeenCalledWith(7);
     expect(dependencies.removeTab).not.toHaveBeenCalled();
+    expect(dependencies.input.forget).toHaveBeenCalledWith(7);
   });
 });

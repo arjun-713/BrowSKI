@@ -120,7 +120,9 @@ APIs/events, never by linking agent internals.** Full rationale:
   is the loopback CDP relay that lets General drive leased user tabs (ADR-032);
   its extension half is `extension/src/agent-relay.ts`. Keep the relay policy
   (no cookies/storage/browser/Fetch domains, starting tab never closed) mirrored
-  in both files. `engines/risk.py` decides which General actions need approval.
+  in both files. The visible cursor (`src/agent-input.ts`, `activity.content/agent-cursor.ts`,
+  `engines/agent_pointer.py`) is decoration: it must never delay, change or fail an action,
+  show secret text, or be readable by the agent. `engines/risk.py` decides which General actions need approval.
   `engines/general_run.py` owns one long General task (ADR-033): review and recovery
   rounds, outage back-off and evidence. `general_inference.py` counts model calls,
   `general_completion.py` judges, `evidence.py` keeps observed page text,

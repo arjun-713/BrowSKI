@@ -49,6 +49,14 @@ inference stays off. No hosted fallback or live Jev request has been made.
   `90a0c20`. No commit on this branch touched the Rust core or the popup code. One
   overlay test failed under parallel load and passed alone. Rust is unchanged and was not rerun.
 - Decisions and limits: ADR-034.
+- **Visible cursor and keyboard: done** (`src/agent-input.ts`, `activity.content/agent-cursor.ts`,
+  `engines/agent_pointer.py`), extension 0.4.7. The cursor glides before the target is looked up, so
+  no click uses coordinates that aged during the glide; one glide took 185–351 ms. Live with
+  gpt-6-luna: Wikipedia search, a pizza order form (not submitted) and the iPhone configuration,
+  14 of 14 runs verified, four of them with the final drawing; the iPhone price matched the earlier
+  run every time. The overlay is now hidden from the agent: before, its Stop key was offered to the
+  model (shown by a test without the marker).
+  Limits: no cursor inside embedded pages of other sites, in Legacy or in managed browsers.
 
 ## Completed slices and remaining phases
 

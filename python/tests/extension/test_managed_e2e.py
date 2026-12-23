@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -11,6 +12,7 @@ from typing import Any, cast
 
 import httpx
 import pytest
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import expect
 
 from .panel_controls import (
@@ -510,3 +512,109 @@ async def test_a_planned_check_runs_in_the_background_and_updates_the_current_pa
     for key in ("Tab", "Tab", "Tab", "Enter"):
         await reading.keyboard.press(key)
     await tab.wait_for_function("document.visibilityState === 'visible'", polling=100)
+
+
+@pytest.mark.parametrize("attached_harness", ["general"], indirect=True)
+async def test_the_agents_mouse_and_keyboard_are_visible_and_change_nothing(
+    attached_harness: ProductHarness,
+    article_site: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cursor follows real input, hides secrets and stays out of what the agent reads."""
+    from browser_agent.engines import general, product
+    from browser_agent.engines.contracts import EngineResult
+    from browser_agent.engines.general import GeneralConfig
+
+    (tmp_path / "join.html").write_text("""
+        <h1>Join</h1><label>Name<input id="name"></label>
+        <label>Passphrase<input id="phrase" type="password"></label>
+        <label>Plan<select id="plan"><option>Free<option>Team</select></label>
+        <button id="next" onclick="document.querySelector('dialog').showModal()">Continue</button>
+        <dialog><p>Ready?</p><button id="finish" onclick="document.querySelector('dialog').close();
+          document.querySelector('h1').textContent = 'Welcome'">Yes, continue</button></dialog>
+    """)
+    secret = "tulip-9041-harbour"
+    observed: list[str] = []
+    original_run = general.run_general
+    steps: list[tuple[str, str, dict[str, Any]]] = [
+        ("input", "name", {"text": "Ada Lovelace", "clear": True}),
+        ("input", "phrase", {"text": secret, "clear": True}),
+        ("select_dropdown", "plan", {"text": "Team"}),
+        ("click", "next", {}),
+        ("click", "finish", {}),
+    ]
+
+    def offline_model(request: httpx.Request) -> httpx.Response:
+        observed.append(request.read().decode())
+        turn = len(observed) - 2
+        if turn < 0:
+            url = f"{article_site}/join.html"
+            return _offline_reply({"navigate": {"url": url, "new_tab": False}})
+        if turn >= len(steps):
+            return _offline_reply({"done": {"text": "Joined as Ada.", "success": True}})
+        name, element, extra = steps[turn]
+        return _offline_reply({name: {"index": _offered_index(request, element), **extra}})
+
+    async def offline_run(goal: str, config: GeneralConfig, **kwargs: Any) -> EngineResult:
+        bounded = config.model_copy(update={"max_calls": 9, "max_steps": 9, "review_rounds": 0})
+        transport = httpx.MockTransport(offline_model)
+        return await original_run(goal, bounded, model_transport=transport, **kwargs)
+
+    monkeypatch.setattr(general, "run_general", offline_run)
+    monkeypatch.setattr(product, "configured_openai_api_key", lambda: "offline-fixture-only")
+    panel, tab = attached_harness.panel, attached_harness.demo
+    cdp = cast(Any, await tab.context.new_cdp_session(tab))
+    await cdp.send("DOM.enable")
+
+    async def cursor() -> dict[str, dict[str, str]]:
+        """Attributes of the cursor's parts, read through the closed shadow root."""
+        nodes = (await cdp.send("DOM.getFlattenedDocument", {"depth": -1, "pierce": True}))["nodes"]
+        parts: dict[str, dict[str, str]] = {}
+        for node in nodes:
+            flat = node.get("attributes", [])
+            found: dict[str, str] = dict(zip(flat[::2], flat[1::2], strict=True))
+            if found.get("class") in {"agent", "cursor-x", "target", "word"}:
+                parts[found["class"]] = {**found, "id": str(node["nodeId"])}
+        return parts
+
+    words: set[str] = set()
+    outlines: set[str] = set()
+    asked = panel.get_by_role("button", name="Approve action", exact=True)
+    await expect_outcome(panel, f"{article_site}/join.html", "Welcome")
+    await send_task(panel, f"Join at {article_site}/join.html")
+    resting: dict[str, dict[str, str]] = {}
+    above_dialog = False
+    async with asyncio.timeout(90):
+        while not await stamp(panel, "Verified").count():
+            if await asked.count():
+                await asked.click()
+            with contextlib.suppress(PlaywrightError):  # The page is just changing.
+                shown = await cursor()
+                if "agent" not in shown:
+                    continue
+                resting = shown
+                words.add(shown.get("word", {}).get("data-word", ""))
+                if "data-shown" in shown["target"]:
+                    outlines.add(shown["target"]["style"])
+                if await tab.evaluate("document.querySelector('dialog')?.open === true"):
+                    top = (await cdp.send("DOM.getTopLayerElements"))["nodeIds"]
+                    # The document's top layer lists the dialog first and the cursor above it.
+                    above_dialog |= len(top) > 1 and str(top[-1]) == shown["agent"]["id"]
+            await asyncio.sleep(0.03)
+
+    await expect(tab.get_by_label("Name")).to_have_value("Ada Lovelace")
+    await expect(tab.get_by_label("Passphrase")).to_have_value(secret)
+    await expect(tab.get_by_label("Plan")).to_have_value("Team")
+    assert "Ada Lovelace" in words, words
+    assert any(set(text) == {"•"} for text in words if text), "secrets are shown as dots"
+    assert not any(secret[:4] in text for text in words)
+    assert "translateX" in resting["cursor-x"]["style"]
+    box = await tab.get_by_label("Name").bounding_box()
+    assert box is not None
+    assert any(f"width: {box['width'] + 8:g}px" in style for style in outlines), outlines
+    assert above_dialog, "the cursor is visible over the page's own dialog"
+    assert not any("Stop the BROWSKI task" in text for text in observed), (
+        "the agent must not see its own Stop key"
+    )
+    assert await tab.locator("#browski-page-activity").count() == 0

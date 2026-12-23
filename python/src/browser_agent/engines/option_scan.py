@@ -8,9 +8,11 @@ controls themselves. It returns text and states only and changes nothing unless 
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from browser_agent.engines.agent_pointer import show_pointer
 
 _SCAN = r"""(command) => {
   const CURRENCY = '(?:[$€£₹¥₩₽₺₫฿₪₱]|\\b(?:USD|EUR|INR|GBP|CHF|CAD|AUD|SEK|NOK|DKK|PLN)\\b|' +
@@ -171,7 +173,11 @@ _SCAN = r"""(command) => {
     const control = group.kind === 'list' ? group.controls[0] : group.controls[command.option];
     const target = boxed(control) ? control : wrappers(control).find(boxed) || control;
     target.scrollIntoView({block: 'center'});
-    if (group.kind === 'list') {
+    if (command.locate) {
+      const area = target.getBoundingClientRect();
+      if (area.width && area.height)
+        acted = {x: area.x, y: area.y, width: area.width, height: area.height};
+    } else if (group.kind === 'list') {
       control.selectedIndex = command.option;
       for (const type of ['input', 'change'])
         control.dispatchEvent(new Event(type, {bubbles: true}));
@@ -273,13 +279,20 @@ async def press_option(
     browser: Any, group: int, option: int, name: str, *, mouse: bool = False
 ) -> bool:
     """Set one scanned option; False when the page changed or it cannot be reached."""
-    acted = (await _run(browser, {"group": group, "option": option, "name": name, "mouse": mouse}))[
-        "acted"
-    ]
+    command: dict[str, object] = {"group": group, "option": option, "name": name}
+    page = await browser.get_current_page()
+    if page is None:
+        raise RuntimeError("The task has no open page.")
+    session_id = await page.session_id
+    if not mouse:
+        # The page's own controls are set directly, so show where that happens.
+        place = (await _run(browser, {**command, "locate": True}))["acted"]
+        if isinstance(place, dict):
+            box = cast(dict[str, float], place)
+            await show_pointer(browser, session_id, box=box, press=True)
+    acted = (await _run(browser, {**command, "mouse": mouse}))["acted"]
     if not isinstance(acted, dict):
         return acted == "done"
-    page = await browser.get_current_page()
-    session_id = await page.session_id
     for kind in ("mousePressed", "mouseReleased"):
         await browser.cdp_client.send.Input.dispatchMouseEvent(
             params={"type": kind, "button": "left", "clickCount": 1, **acted},
