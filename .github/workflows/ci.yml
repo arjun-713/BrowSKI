@@ -32,9 +32,11 @@ jobs:
           enable-cache: true
       - name: install chrome
         uses: browser-actions/setup-chrome@v1
+      # Strict type checks need the real engine packages; the README's development
+      # setup installs the same extras.
       - name: sync + build bindings
         working-directory: python
-        run: uv sync --locked --extra dev --python 3.12
+        run: uv sync --locked --extra dev --extra engines --extra laya-cpu --python 3.12
       - name: ruff check
         working-directory: python
         run: uv run ruff check .
