@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import hmac
+import json
 import logging
 import os
 import secrets
@@ -60,6 +61,23 @@ _TIMELINE_DETAIL_CHARS = 500
 
 class BridgeServiceError(RuntimeError):
     """Raised when the local extension bridge cannot start or serve safely."""
+
+
+# Mirrors MAX_TIMELINE_EVENTS in extension/src/timeline.ts.
+_MAX_TIMELINE_EVENTS = 400
+_MAX_SNAPSHOT_EVENT_BYTES = 800_000
+
+
+def _fitting_events(events: list[dict[str, object]]) -> list[dict[str, object]]:
+    """The first and newest events that fit Chrome's 1 MiB message limit."""
+    remaining = _MAX_SNAPSHOT_EVENT_BYTES
+    newest: list[dict[str, object]] = []
+    for event in reversed(events[1:]):
+        remaining -= len(json.dumps(event).encode())
+        if remaining < 0:
+            break
+        newest.append(event)
+    return [*events[:1], *reversed(newest)]
 
 
 def _timeline_detail(verdict: Mapping[str, object], summary: str) -> str:
@@ -572,7 +590,7 @@ class ExtensionBridgeService:
             self._runtime_session["status"] = "running"
             self._runtime_session["updatedAt"] = datetime.now(UTC).isoformat()
             if managed:
-                from browser_agent.engines.lifecycle import TaskControl
+                from browser_agent.engines.lifecycle import APPROVAL_WAIT_SECONDS, TaskControl
 
                 async def events(event: EngineEvent) -> None:
                     await self._send_managed_event(writer, event)
@@ -585,6 +603,11 @@ class ExtensionBridgeService:
                     cast(str, self._runtime_session["provider"]),
                     events,
                     approvals=approvals,
+                    approval_wait_seconds=(
+                        config.agent.general_approval_wait_seconds
+                        if config.agent.engine is ExecutionEngine.GENERAL
+                        else APPROVAL_WAIT_SECONDS
+                    ),
                 )
             self._task_task = asyncio.create_task(
                 self._run_managed_task(writer, payload, self._run_id, config)
@@ -1316,7 +1339,9 @@ class ExtensionBridgeService:
             failure = cast(dict[str, object], event["failure"])
             event["detail"] = failure.get("safeMessage", "The browser task failed.")
         self._timeline_events.append(dict(event))
-        self._timeline_events = self._timeline_events[-200:]
+        if len(self._timeline_events) > _MAX_TIMELINE_EVENTS:
+            # The first event keeps the run's start time for a reopened panel.
+            del self._timeline_events[1 : -_MAX_TIMELINE_EVENTS + 1]
         await _write_native_frame(
             writer,
             {
@@ -1414,7 +1439,7 @@ class ExtensionBridgeService:
                 "eventId": str(uuid.uuid4()),
                 "payload": {
                     "session": self._runtime_session,
-                    "events": self._timeline_events[-200:],
+                    "events": _fitting_events(self._timeline_events),
                     "pendingApproval": self._pending_approval,
                 },
             },

@@ -41,6 +41,26 @@ def preflight_general(config: BrowskiConfig) -> str:
     return api_key
 
 
+def _local_navigation_provider(config: BrowskiConfig) -> FastDecisionProvider | None:
+    """Laya for General's visit_pages tool, or None when it is off or not installed.
+
+    The model process starts on first use, so tasks that never follow links pay nothing.
+    """
+    from importlib.util import find_spec
+
+    from browser_agent.engines.fast_providers import LayaFastProvider
+    from browser_agent.engines.laya_worker import validate_checkpoint
+
+    if not config.agent.general_local_navigation or find_spec("torch") is None:
+        return None
+    checkpoint = Path(config.agent.laya_checkpoint)
+    try:
+        validate_checkpoint(checkpoint)
+    except ValueError:
+        return None
+    return LayaFastProvider(checkpoint)
+
+
 async def _execute_selected_task(
     goal: str,
     config: BrowskiConfig,
@@ -57,6 +77,7 @@ async def _execute_selected_task(
         from browser_agent.engines.general import GeneralConfig, run_general
 
         api_key = preflight_general(config)
+        local_provider = _local_navigation_provider(config)
         task = goal if not start_url else f"{goal}\nStarting page supplied by user: {start_url}"
         return await run_general(
             task,
@@ -79,6 +100,7 @@ async def _execute_selected_task(
             cancel=control.cancel,
             before_decision=control.decision_boundary,
             approve_action=control.approval_handler,
+            local_provider=local_provider,
         )
     if options.engine is not ExecutionEngine.FAST:
         raise EngineConfigurationError("Managed dispatch supports General and Fast only.")
@@ -145,11 +167,12 @@ async def execute_managed_task(
     import asyncio
     import uuid
 
+    from browser_agent.engines.keep_awake import keep_awake
     from browser_agent.telemetry.debug_log import DebugRecorder, record_debug
 
     selected_run = run_id or str(uuid.uuid4())
     selected_session = session_id or str(uuid.uuid4())
-    with DebugRecorder(config.debug).bind(selected_run, selected_session):
+    with keep_awake(), DebugRecorder(config.debug).bind(selected_run, selected_session):
         record_debug(
             "task.received",
             {

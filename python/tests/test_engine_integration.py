@@ -85,7 +85,7 @@ async def test_official_agent_executes_and_checks_real_browser_without_paid_infe
 
     result = await run_general(
         f"Open {url} and report the heading.",
-        GeneralConfig(allow_paid_api=True, max_calls=2),
+        GeneralConfig(allow_paid_api=True, max_calls=2, review_rounds=0),
         api_key="offline-fixture-only",
         criteria=CompletionCriteria(url=url, heading="Botany"),
         model_transport=httpx.MockTransport(offline_model),
@@ -262,7 +262,7 @@ async def test_general_http_failure_is_a_provider_error_not_a_browser_error() ->
 
     result = await run_general(
         "Read a page heading.",
-        GeneralConfig(allow_paid_api=True, max_calls=1),
+        GeneralConfig(allow_paid_api=True, max_calls=1, outage_delays=()),
         api_key="offline-fixture-only",
         event_sink=sink,
         model_transport=httpx.MockTransport(
@@ -522,9 +522,7 @@ async def test_general_rejects_non_web_or_credential_navigation_before_upstream_
     url: str,
 ) -> None:
     from browser_agent.engines.browser_use_runtime import configure_browser_use
-    from browser_agent.engines.general import (
-        _navigation_tools,  # pyright: ignore[reportPrivateUsage]
-    )
+    from browser_agent.engines.general_tools import navigation_tools
 
     configure_browser_use()
 
@@ -532,7 +530,7 @@ async def test_general_rejects_non_web_or_credential_navigation_before_upstream_
         def model_dump(self, **kwargs: object) -> dict[str, object]:
             return {"navigate": {"url": url, "new_tab": False}}
 
-    tools = _navigation_tools()
+    tools = navigation_tools()
     result = await cast(Any, tools).act(Proposal(), None)
     assert result.error == "Only HTTP(S) navigation without credentials is permitted."
 

@@ -7,6 +7,9 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+# Long tasks can return tables or lists; mirrored by the panel protocol.
+MAX_ANSWER_CHARS = 20_000
+
 
 class EngineStatus(StrEnum):
     COMPLETED = "completed"
@@ -84,13 +87,16 @@ class EngineResult(BaseModel):
     engine: str = "fast"
     provider: str
     model: str
-    answer: str | None = Field(default=None, max_length=4000)
+    answer: str | None = Field(default=None, max_length=MAX_ANSWER_CHARS)
     verdict_reason: str | None = Field(default=None, max_length=500)
     evidence: PageEvidence | None = None
     verified: bool = False
     steps: int = 0
     action_count: int = 0
     generative_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    local_decisions: int = 0
     provider_errors: int = 0
     recovery_count: int = 0
     decision_latencies_ms: list[float] = Field(default_factory=list[float])

@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from browser_agent.engines.contracts import EngineEvent, EngineResult
+from browser_agent.engines.contracts import MAX_ANSWER_CHARS, EngineEvent, EngineResult
 
 _KINDS = {
     "provider_failed": ("DecisionMade", "Inference failed"),
@@ -103,7 +103,7 @@ def result_summary(result: object) -> str:
 def result_extras(result: EngineResult) -> dict[str, object]:
     """Add bounded structured results to the v1 panel envelope."""
     return {
-        **({"answer": result.answer[:4000]} if result.answer is not None else {}),
+        **({"answer": result.answer[:MAX_ANSWER_CHARS]} if result.answer is not None else {}),
         "verdict": {
             "verified": result.verified,
             "reason": (
@@ -120,6 +120,8 @@ def result_extras(result: EngineResult) -> dict[str, object]:
             "steps": result.steps,
             "actions": result.action_count,
             "modelCalls": result.generative_calls,
+            "localDecisions": result.local_decisions,
+            "tokens": result.input_tokens + result.output_tokens,
             "durationMs": round(result.duration_ms),
         },
     }

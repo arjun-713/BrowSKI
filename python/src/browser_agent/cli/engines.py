@@ -17,8 +17,10 @@ def general(
     model: str = typer.Option(
         "gpt-6-luna", help="OpenAI generative model; no silent model fallback."
     ),
-    max_calls: int = typer.Option(3, min=1, max=10, help="Hard limit on paid inference requests."),
-    max_steps: int = typer.Option(4, min=1, max=20, help="Bounded Browser Use decision steps."),
+    max_calls: int = typer.Option(
+        600, min=1, max=3000, help="Hard limit on paid inference requests."
+    ),
+    max_steps: int = typer.Option(200, min=1, max=1000, help="Bounded Browser Use decision steps."),
     verify_url: str | None = typer.Option(None, help="Independent exact final URL criterion."),
     verify_heading: str | None = typer.Option(None, help="Independent visible H1 criterion."),
     headless: bool = typer.Option(True, help="Use an isolated headless Chrome session."),

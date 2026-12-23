@@ -22,6 +22,9 @@ class ActionApproval:
             raise ValueError("Approval reason exceeds 300 characters.")
 
 
+# Fast keeps the short wait because its whole task is bounded to two minutes.
+APPROVAL_WAIT_SECONDS = 60
+
 ApprovalSink = Callable[[ActionApproval | None], Awaitable[None]]
 ApprovalHandler = Callable[[ActionApproval], Awaitable[bool]]
 
@@ -34,6 +37,7 @@ class TaskControl:
         events: EventSink,
         *,
         approvals: ApprovalSink | None = None,
+        approval_wait_seconds: float = APPROVAL_WAIT_SECONDS,
     ) -> None:
         self.cancel = asyncio.Event()
         self._running = asyncio.Event()
@@ -42,6 +46,7 @@ class TaskControl:
         self._provider = provider
         self._events = events
         self._approvals = approvals
+        self._approval_wait_seconds = approval_wait_seconds
         self._pending: tuple[str, asyncio.Future[bool]] | None = None
 
     @property
@@ -55,7 +60,9 @@ class TaskControl:
         pending[1].set_result(approved)
         return True
 
-    async def request_approval(self, request: ActionApproval, *, wait_seconds: float = 60) -> bool:
+    async def request_approval(
+        self, request: ActionApproval, *, wait_seconds: float | None = None
+    ) -> bool:
         if self._approvals is None or self.cancel.is_set() or self._pending is not None:
             return False
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
@@ -63,7 +70,9 @@ class TaskControl:
         approved = False
         try:
             await self._approvals(request)
-            async with asyncio.timeout(wait_seconds):
+            async with asyncio.timeout(
+                self._approval_wait_seconds if wait_seconds is None else wait_seconds
+            ):
                 approved = await future
         except TimeoutError:
             approved = False

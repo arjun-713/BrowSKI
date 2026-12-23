@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from browser_agent.engines.contracts import EngineEvent
 from browser_agent.extension.engine_tasks import timeline_payload
 
@@ -64,3 +66,18 @@ def test_terminal_timeline_detail_always_fits_the_extension_bound() -> None:
         "The judge verified completion."
     )
     assert len(_timeline_detail({"reason": "x" * 900}, "")) <= 500
+
+
+def test_reconnect_snapshot_keeps_the_start_and_newest_events_within_chromes_limit() -> None:
+    from browser_agent.extension.service import (
+        _fitting_events,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    events: list[dict[str, object]] = [
+        {"sequence": number, "detail": "é" * 500, "pageUrl": "https://x.test/" + "a" * 1900}
+        for number in range(1, 401)
+    ]
+    fitting = _fitting_events(events)
+    assert len(json.dumps(fitting).encode()) < 900_000
+    assert fitting[0]["sequence"] == 1 and fitting[-1]["sequence"] == 400
+    assert _fitting_events(events[:3]) == events[:3] and _fitting_events([]) == []

@@ -1,0 +1,540 @@
+"""One General task: Browser Use rounds, recovery, review and a final report."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Awaitable, Callable
+from contextlib import suppress
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, cast
+
+import httpx
+
+from browser_agent.engines.browser_use_runtime import is_http_url, page_evidence
+from browser_agent.engines.contracts import (
+    MAX_ANSWER_CHARS,
+    CompletionCriteria,
+    EngineEvent,
+    EngineResult,
+    EngineStatus,
+    EventSink,
+    PageEvidence,
+)
+from browser_agent.engines.evidence import EvidenceLog
+from browser_agent.engines.general_completion import (
+    FINAL_REPORT_REQUEST,
+    JUDGE_EVIDENCE_CRITERIA,
+    RECOVERY_REQUEST,
+    completion,
+    review_request,
+)
+from browser_agent.engines.general_inference import InferenceMeter, MeteredTransport
+from browser_agent.engines.general_tools import InteractionPolicy, navigation_tools
+from browser_agent.engines.lifecycle import ActionApproval, ApprovalHandler
+from browser_agent.engines.local_path import LocalPathRunner, read_page_text
+from browser_agent.engines.task_clock import TaskClock
+
+if TYPE_CHECKING:
+    from browser_use.agent.service import Agent
+    from browser_use.agent.views import AgentHistoryList
+    from browser_use.browser.session import BrowserSession
+
+    from browser_agent.engines.fast_contract import FastDecisionProvider
+    from browser_agent.engines.general import GeneralConfig
+
+_RECOVERY_ROUNDS = 2
+# Upstream keeps every step until compaction, so this cadence bounds the history.
+_COMPACT_EVERY_STEPS = 15
+_COMPACT_SUMMARY_CHARS = 12_000
+_LLM_TIMEOUT_SECONDS = 200
+# BoundedAgent enforces the real step limit in active time; see TaskClock.
+_UPSTREAM_STEP_TIMEOUT_SECONDS = 7 * 24 * 3600
+_EVIDENCE_READ_SECONDS = 5
+_FINAL_REPORT_SECONDS = 120
+_FINAL_REPORT_CALLS = 6
+
+# Operating brief for the user's own browser. Approval for risky actions and
+# completion checks are enforced in code; this only shapes the agent's approach.
+_OPERATING_BRIEF = """
+You are working in the user's own Chrome window, signed in as the user.
+- When the task names sites or stores, go to each of them directly, one new tab
+  per site, and use that site's own search (for example
+  https://www.amazon.in/s?k=..., https://www.flipkart.com/search?q=..., or the
+  brand's official store page). Do not start with a general web search for them.
+  Use the regional site that matches the user's locale (for example .in).
+- Keep the main source tabs open: the user wants to see them side by side. At most
+  12 tabs are available, so visit many pages of one site in the same tab, and close
+  tabs you opened once you have recorded what you need from them.
+- To go through several pages (pagination, search results, a list of articles, known
+  addresses), use visit_pages with all the stops you already know instead of opening
+  them one at a time.
+- On a product or configuration page, select exactly the requested options
+  (for example memory and storage separately) and confirm the selection and the
+  updated price on the page before reporting it. Read option labels carefully
+  before clicking; a section heading is not an option.
+- A "From", "Starting at" or base-model price is not the price of a specific
+  configuration. Report the price the page shows after your selections (often in
+  the summary or total beside the buy button), or say it could not be confirmed.
+- For the cheapest, highest, above/below, how many or total over many items, open every
+  page of the list and then use rank_values; never compare long lists by eye.
+- For work with many items or pages, keep results in a file (for example
+  results.md): add the exact values and page address right after reading each item,
+  and read the file back before finishing. Earlier steps are summarized over time,
+  so do not rely on remembering exact values.
+- If an action does not change the page, do not repeat it: try a different
+  element, scroll, or read the page instead.
+- Do not finish early. Before reporting failure, try an alternative for every
+  part of the task. If something is genuinely unavailable, say exactly what you
+  found for each part (for example each store's price, variant and page).
+- Answer with the concrete facts the user asked for and where you found them. Put
+  the full answer in the done text; the user cannot open your files.
+"""
+
+
+@dataclass(frozen=True)
+class RunCallbacks:
+    event_sink: EventSink | None
+    cancel: asyncio.Event | None
+    before_decision: Callable[[], Awaitable[None]] | None
+    approve_action: ApprovalHandler | None
+
+
+def _bounded_agent(clock: TaskClock, step_seconds: float) -> type[Agent[Any, Any]]:
+    """Browser Use Agent whose step limit does not run while the user is deciding."""
+    from browser_use import Agent
+
+    class BoundedAgent(Agent[Any, Any]):
+        async def step(self, step_info: Any = None) -> None:
+            async with clock.step_limit(step_seconds):
+                await super().step(step_info)
+
+    return BoundedAgent
+
+
+class GeneralRun:
+    def __init__(
+        self,
+        goal: str,
+        config: GeneralConfig,
+        callbacks: RunCallbacks,
+        *,
+        criteria: CompletionCriteria | None,
+        local_provider: FastDecisionProvider | None,
+    ) -> None:
+        self.goal = goal
+        self.config = config
+        self.criteria = criteria
+        self._callbacks = callbacks
+        self._started = time.perf_counter()
+        self.clock = TaskClock(config.timeout_seconds)
+        self.evidence_log = EvidenceLog()
+        self.meter = InferenceMeter(config.max_calls, self.emit)
+        self.local_path = (
+            LocalPathRunner(local_provider, self.evidence_log.record_page)
+            if local_provider is not None
+            else None
+        )
+        self.policy = InteractionPolicy(
+            goal=goal,
+            approve=self._approve if callbacks.approve_action is not None else None,
+            model_authored=True,
+            search_engine=config.search_engine,
+            notify=self._action_event,
+            local_path=self.local_path,
+            evidence=self.evidence_log,
+        )
+        self.steps = self.actions = self.recoveries = 0
+        self.evidence: PageEvidence | None = None
+        self.answer: str | None = None
+        self.status = EngineStatus.PARTIALLY_COMPLETED
+        self.verdict_reason: str | None = None
+        self.failure_phase: str | None = None
+        self._outages = 0
+        self._outage_ended_run = False
+        self._report_due = False
+
+    # ---- events -----------------------------------------------------------
+
+    async def emit(self, kind: str, **values: Any) -> None:
+        for key in ("page_url", "label", "detail", "error"):
+            if isinstance(values.get(key), str):
+                values[key] = self.policy.redact(values[key])
+        await EngineEvent(
+            kind=kind,
+            engine="general",
+            provider="openai",
+            model=self.config.model,
+            step=self.steps,
+            **values,
+        ).publish(self._callbacks.event_sink)
+
+    @property
+    def _goal_detail(self) -> str | None:
+        return self.policy.redact(self.policy.public_goal)[:500] or None
+
+    async def _action_event(
+        self, kind: str, operation: str, label: str, url: str | None, verified: bool | None
+    ) -> None:
+        page_url = url if is_http_url(url) else None
+        # Count executed actions (as Fast does); refused or failed ones changed nothing.
+        if kind == "action_finished" and operation not in {"done", "visit_pages"}:
+            self.actions += 1
+            self.evidence_log.record_action(label, page_url)
+        await self.emit(
+            kind,
+            operation=operation,
+            label=label,
+            detail=self._goal_detail,
+            page_url=page_url,
+            verified=verified,
+        )
+
+    async def _approve(self, request: ActionApproval) -> bool:
+        assert self._callbacks.approve_action is not None
+        with self.clock.waiting():
+            return await self._callbacks.approve_action(request)
+
+    # ---- agent hooks ------------------------------------------------------
+
+    async def _before_step(self, _: Agent[Any, Any]) -> None:
+        if self._callbacks.before_decision is not None:
+            with self.clock.waiting():
+                await self._callbacks.before_decision()
+
+    async def _model_step(self, _state: Any, output: Any, _step: int) -> None:
+        # next_goal is the public action goal. Never export thinking/memory.
+        self.policy.public_goal = output.next_goal or ""
+
+    async def _record_observed_page(self, browser: BrowserSession) -> None:
+        """Keep the text of the page the next decision starts from."""
+        with suppress(Exception):
+            async with asyncio.timeout(_EVIDENCE_READ_SECONDS):
+                page = await browser.get_current_page()
+                if page is not None:
+                    observed = await read_page_text(page)
+                    self.evidence_log.record_page(observed.url, observed.title, observed.text)
+
+    async def _after_step(self, agent: Agent[Any, Any]) -> None:
+        self.steps += 1
+        history = self._history(agent)
+        self.evidence = await page_evidence(agent.browser_session)
+        await self._record_observed_page(agent.browser_session)
+        await self._report_step_failure(history)
+        if history.is_done():
+            if self.criteria is None:
+                # The judge runs right after this hook and reads these criteria.
+                trace = self.evidence_log.report(history.final_result() or "")
+                agent.settings.ground_truth = self.policy.redact(
+                    f"{JUDGE_EVIDENCE_CRITERIA}\n\n{trace}"
+                )
+        elif self.meter.failure is not None or self.meter.budget_exhausted:
+            await self._handle_provider_failure(agent)
+        elif not self._report_due and self._budget_nearly_spent():
+            self._report_due = True
+            agent.stop()
+        if self.meter.failure is None:
+            self._outages = 0
+        page_url = self.evidence.url if self.evidence is not None else None
+        await self.emit("observation", page_url=page_url if is_http_url(page_url) else None)
+
+    def _budget_nearly_spent(self) -> bool:
+        """Keep enough time and calls to report what was found so far."""
+        time_reserve = min(_FINAL_REPORT_SECONDS, self.config.timeout_seconds * 0.1)
+        call_reserve = min(_FINAL_REPORT_CALLS, self.config.max_calls // 10)
+        return self.clock.remaining <= time_reserve or self.meter.remaining_calls <= call_reserve
+
+    async def _handle_provider_failure(self, agent: Agent[Any, Any]) -> None:
+        """Wait out a bounded outage; the SDK already spent two quick retries per call."""
+        failure = self.meter.failure
+        delays = self.config.outage_delays
+        if (
+            self.meter.budget_exhausted
+            or failure is None
+            or not failure.transient
+            or self._outages >= len(delays)
+        ):
+            self._outage_ended_run = True
+            agent.stop()
+            return
+        delay = delays[self._outages]
+        self._outages += 1
+        self.recoveries += 1
+        await self.emit(
+            "recovery",
+            label=f"OpenAI is unavailable. Trying again in {delay:g} s",
+            detail=failure.summary,
+        )
+        await asyncio.sleep(delay)
+        # An outage is not evidence that the agent's approach is failing.
+        agent.state.consecutive_failures = 0
+
+    async def _report_step_failure(self, history: AgentHistoryList[Any]) -> None:
+        failed = history.history and any(result.error for result in history.history[-1].result)
+        if not failed:
+            return
+        blocked, phase = self.policy.blocked_reason, self.policy.blocked_phase
+        if blocked and phase == "freshness":
+            # The page moved under the proposed target; the agent re-observes.
+            # That is a bounded recovery, not a task failure.
+            self.recoveries += 1
+            await self.emit(
+                "recovery", label="Page changed — looking again", detail=self._goal_detail
+            )
+            return
+        if self.meter.failure is not None:
+            self.failure_phase, kind, label = "provider", "provider_failed", "Inference failed"
+        elif blocked and phase == "stagnation":
+            self.failure_phase, kind = "stagnation", "approval_blocked"
+            label = "Stopped repeating an action that had no effect"
+        elif blocked:
+            self.failure_phase, kind, label = "approval", "approval_blocked", "Action refused"
+        else:
+            self.failure_phase, kind = "browser", "browser_failed"
+            label = "Browser operation failed"
+        await self.emit(kind, label=label, verified=False, error=blocked, detail=self._goal_detail)
+
+    # ---- rounds -----------------------------------------------------------
+
+    @staticmethod
+    def _history(agent: Agent[Any, Any]) -> AgentHistoryList[Any]:
+        return cast("AgentHistoryList[Any]", cast(Any, agent).history)
+
+    def _create_agent(
+        self, browser: BrowserSession, workspace: str, client: httpx.AsyncClient, api_key: str
+    ) -> Agent[Any, Any]:
+        from browser_use import ChatOpenAI
+        from browser_use.agent.views import MessageCompactionSettings
+
+        judged = self.criteria is None
+        llm = ChatOpenAI(
+            model=self.config.model,
+            api_key=api_key,
+            base_url="https://api.openai.com/v1",
+            http_client=client,
+            max_retries=2,
+            timeout=60,
+            temperature=None,
+            frequency_penalty=None,
+            max_completion_tokens=8192,
+            reasoning_models=["gpt-6"],
+            reasoning_effort=self.config.reasoning_effort,
+        )
+        return _bounded_agent(self.clock, self.config.step_timeout)(
+            task=self.goal,
+            llm=llm,
+            page_extraction_llm=llm,
+            judge_llm=llm,
+            browser=browser,
+            tools=navigation_tools(self.policy),
+            use_vision="auto",
+            use_judge=judged,
+            ground_truth=JUDGE_EVIDENCE_CRITERIA if judged else None,
+            flash_mode=False,
+            use_thinking=False,
+            # A fixed max_history_items would drop older steps without summarizing them
+            # whenever the text is short, which loses findings on long tasks.
+            max_history_items=None,
+            message_compaction=MessageCompactionSettings(
+                compact_every_n_steps=_COMPACT_EVERY_STEPS,
+                summary_max_chars=_COMPACT_SUMMARY_CHARS,
+            ),
+            # Up to three actions per decision (e.g. type, Enter, click) cuts model
+            # calls. Upstream ends a batch on navigation, search, tab switches, URL
+            # or focus changes and errors; every action still passes the policy
+            # checks, and risky ones rebind to a fresh capture before approval.
+            max_actions_per_step=3,
+            max_failures=self.config.max_failures,
+            file_system_path=f"{workspace}/files",
+            calculate_cost=False,
+            enable_signal_handler=False,
+            directly_open_url=False,
+            final_response_after_failure=False,
+            llm_timeout=_LLM_TIMEOUT_SECONDS,
+            step_timeout=_UPSTREAM_STEP_TIMEOUT_SECONDS,
+            max_clickable_elements_length=20000,
+            register_new_step_callback=self._model_step,
+            extend_system_message=_OPERATING_BRIEF,
+        )
+
+    async def _run_round(self, agent: Agent[Any, Any], max_steps: int) -> bool:
+        """Run until the agent stops. False means cancelled or out of time."""
+        run: asyncio.Task[object] = asyncio.create_task(
+            cast(Any, agent).run(
+                max_steps=max_steps,
+                on_step_start=self._before_step,
+                on_step_end=self._after_step,
+            )
+        )
+        cancel = self._callbacks.cancel
+        watch = asyncio.create_task(cancel.wait()) if cancel is not None else None
+        waiting: set[asyncio.Task[Any]] = {run} if watch is None else {run, watch}
+        try:
+            while not run.done():
+                finished, _ = await asyncio.wait(
+                    waiting,
+                    timeout=max(self.clock.remaining, 0.05),
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if cancel is not None and cancel.is_set():
+                    self.status = EngineStatus.CANCELLED
+                    return False
+                if not finished and self.clock.remaining <= 0:
+                    self._finish_incomplete("Task time budget exhausted.", "timeout")
+                    return False
+            await run
+            return True
+        finally:
+            for task in (run, watch):
+                if task is not None and not task.done():
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
+
+    def _finish_incomplete(self, reason: str, phase: str) -> None:
+        self.status = EngineStatus.PARTIALLY_COMPLETED if self.actions else EngineStatus.BLOCKED
+        self.verdict_reason = reason
+        self.failure_phase = phase
+
+    def _settle(self, agent: Agent[Any, Any]) -> None:
+        """Record the outcome of the round that just ended."""
+        history = self._history(agent)
+        failure = self.meter.failure
+        if history.is_done():
+            answer = self.policy.redact(history.final_result() or "")[:MAX_ANSWER_CHARS]
+            self.answer = answer or self.answer
+        if failure is not None and not history.is_done():
+            self.status = EngineStatus.FAILED
+            self.verdict_reason = f"General provider failed: {failure.summary}"
+            self.failure_phase = "provider"
+            return
+        if self.meter.budget_exhausted:
+            self._finish_incomplete("Task model-call budget exhausted.", "budget")
+            return
+        # Agent.run closes its event bus; use the last live step observation
+        # instead of reconnecting the user's session.
+        self.status, reason = completion(
+            history,
+            self.criteria,
+            self.evidence,
+            steps=self.steps,
+            max_steps=self.config.max_steps,
+            actions=self.actions,
+        )
+        self.verdict_reason = self.policy.redact(reason)[:500]
+        self.failure_phase = None if self.status is EngineStatus.COMPLETED else "verification"
+
+    def _next_round(self, agent: Agent[Any, Any], reviews: int, recoveries: int) -> str | None:
+        """The follow-up instruction worth another round, if any budget is left for it."""
+        if (
+            self.meter.budget_exhausted
+            or self._outage_ended_run
+            or self.steps >= self.config.max_steps
+        ):
+            return None
+        history = self._history(agent)
+        if history.is_done():
+            if reviews >= self.config.review_rounds or self._budget_nearly_spent():
+                return None
+            if reviews and history.is_successful() is not True:
+                return None
+            return review_request(
+                history,
+                self.status,
+                judged=self.criteria is None,
+                declined=self.policy.declined,
+            )
+        if self._report_due:
+            return FINAL_REPORT_REQUEST
+        if agent.state.consecutive_failures >= self.config.max_failures:
+            return RECOVERY_REQUEST if recoveries < _RECOVERY_ROUNDS else FINAL_REPORT_REQUEST
+        return None
+
+    async def _run_rounds(self, agent: Agent[Any, Any]) -> None:
+        reviews = recoveries = 0
+        max_steps = self.config.max_steps
+        while await self._run_round(agent, max_steps):
+            self._settle(agent)
+            request = self._next_round(agent, reviews, recoveries)
+            if request is None or max_steps == agent.state.n_steps - 1:
+                return
+            if request == FINAL_REPORT_REQUEST:
+                # Upstream offers only the done action on the last permitted step.
+                max_steps = agent.state.n_steps
+            elif request == RECOVERY_REQUEST:
+                recoveries += 1
+                self.recoveries += 1
+                await self.emit("recovery", label="Trying a different approach")
+            else:
+                reviews += 1
+                await self.emit(
+                    "recovery", label="Checking the answer again", detail=self.verdict_reason
+                )
+            agent.add_new_task(request)
+            # Upstream replaces the task; the judge must keep judging the original.
+            agent.task = self.goal
+            agent.state.consecutive_failures = 0
+
+    async def run(
+        self,
+        browser: BrowserSession,
+        workspace: str,
+        api_key: str,
+        model_transport: httpx.AsyncBaseTransport | None,
+    ) -> None:
+        cancel = self._callbacks.cancel
+        transport = model_transport or httpx.AsyncHTTPTransport(retries=0, trust_env=False)
+        async with httpx.AsyncClient(
+            trust_env=False,
+            follow_redirects=False,
+            event_hooks={"request": [self.meter.before_request]},
+            transport=MeteredTransport(transport, self.meter),
+        ) as client:
+            agent = self._create_agent(browser, workspace, client, api_key)
+            try:
+                await self.emit("task_started")
+                if cancel is not None and cancel.is_set():
+                    self.status = EngineStatus.CANCELLED
+                else:
+                    await self._run_rounds(agent)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                failure = self.meter.failure
+                self.status = EngineStatus.FAILED
+                self.failure_phase = "provider" if failure else "browser"
+                cause = failure.summary if failure else type(error).__name__
+                self.verdict_reason = f"General {self.failure_phase} failed: {cause}."
+                await self.emit("provider_failed" if failure else "browser_failed")
+            finally:
+                if self.local_path is not None:
+                    await self.local_path.aclose()
+
+    async def result(self) -> EngineResult:
+        completed = self.status is EngineStatus.COMPLETED
+        if self.status is EngineStatus.CANCELLED:
+            # Stop is the outcome; an earlier, already handled refusal is not.
+            self.failure_phase = self.verdict_reason = None
+        await self.emit("task_finished", verified=completed)
+        return EngineResult(
+            status=self.status,
+            engine="general",
+            provider="openai",
+            model=self.config.model,
+            answer=self.answer,
+            evidence=self.evidence,
+            verified=completed,
+            verdict_reason=self.verdict_reason,
+            steps=self.steps,
+            action_count=self.actions,
+            generative_calls=self.meter.calls,
+            input_tokens=self.meter.input_tokens,
+            output_tokens=self.meter.output_tokens,
+            local_decisions=self.local_path.decisions if self.local_path is not None else 0,
+            provider_errors=self.meter.errors,
+            recovery_count=self.recoveries,
+            decision_latencies_ms=self.meter.latencies,
+            failure_phase=self.failure_phase,
+            duration_ms=round((time.perf_counter() - self._started) * 1000, 2),
+            error=None if completed else self.verdict_reason,
+        )

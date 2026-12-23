@@ -10,7 +10,14 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
 from browser_agent.engines.browser_use_runtime import is_http_url, read_page_evidence
+from browser_agent.engines.evidence import EvidenceLog
 from browser_agent.engines.lifecycle import ActionApproval, ApprovalHandler
+from browser_agent.engines.local_path import (
+    VISIT_PAGES_DESCRIPTION,
+    LocalPathRunner,
+    VisitPagesAction,
+    read_page_text,
+)
 from browser_agent.engines.native_fields import (
     native_field_state,
     post_native_field_state,
@@ -18,6 +25,7 @@ from browser_agent.engines.native_fields import (
     validate_native_date,
 )
 from browser_agent.engines.owned_tabs import OwnedTab, TabStateChanged, focus_owned_tab
+from browser_agent.engines.page_values import RANK_VALUES_DESCRIPTION, RankValuesAction
 from browser_agent.engines.risk import RISK_TARGET_SCRIPT, RiskTarget, classify_risk
 from browser_agent.engines.source_transfer import SourceTransfer
 from browser_agent.task_literals import TaskLiteralError, normalize_field_label
@@ -46,6 +54,26 @@ _APPROVAL_STATE = """() => {
 }"""
 
 
+# General approvals can stay open for minutes on live sites, where clocks, adverts and
+# counters rewrite unrelated markup constantly. Bind to what the user is approving: the
+# page, the exact control, every form value and the text of the control's own section.
+_SECTION_APPROVAL_STATE = """() => {
+    const doc = this.ownerDocument;
+    if (doc.defaultView !== doc.defaultView.top) return null;
+    const rect = this.getBoundingClientRect();
+    const section = this.closest('form,dialog,[role=dialog],article,section,main') || doc.body;
+    const state = JSON.stringify({
+        url: doc.location.href, documentEpoch: doc.defaultView.performance.timeOrigin,
+        section: section.innerText, markup: this.outerHTML,
+        values: Array.from(doc.querySelectorAll('input,textarea,select')).map(e =>
+            [e.value, e.checked, e.selectedIndex]),
+        target: [this.isConnected, this.matches(':disabled'), this.readOnly, this.tagName,
+            this.type, this.value, this.textContent, rect.width, rect.height]
+    });
+    return state.length <= 1000000 ? state : null;
+}"""
+
+
 @dataclass
 class InteractionPolicy:
     goal: str
@@ -62,6 +90,9 @@ class InteractionPolicy:
     search_engine: str = "google"
     last_action: str | None = None
     identical_actions: int = 0
+    local_path: LocalPathRunner | None = None
+    declined: bool = False
+    evidence: EvidenceLog | None = None
 
     def repeats_without_progress(self, signature: str) -> bool:
         """Stagnation guard: the same action on the same unchanged page (principle 9)."""
@@ -103,7 +134,12 @@ class _ApprovalTarget:
 
 
 async def _target_state(
-    browser: Any, index: int, *, text_input: bool, native_fields: bool = False
+    browser: Any,
+    index: int,
+    *,
+    text_input: bool,
+    native_fields: bool = False,
+    state_script: str = _APPROVAL_STATE,
 ) -> _ApprovalTarget | None:
     """Refresh the upstream selector map and bind approval to the exact live node/page."""
     await browser.get_browser_state_summary(include_screenshot=False, cached=False)
@@ -115,7 +151,7 @@ async def _target_state(
     # requires this document request first; keep transport ownership upstream.
     await browser.cdp_client.send.DOM.getDocument(session_id=await page.session_id)
     element = await page.get_element(node.backend_node_id)
-    raw = await element.evaluate(_APPROVAL_STATE)
+    raw = await element.evaluate(state_script)
     if not raw or raw == "null":
         return None
     data = json.loads(raw)
@@ -509,7 +545,9 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 risk = classify_risk(operation, target, keys=params.get("keys", ""))
                 if risk is not None:
                     # Bind the approval to the exact live node and page state.
-                    before = await _target_state(browser, index, text_input=False)
+                    before = await _target_state(
+                        browser, index, text_input=False, state_script=_SECTION_APPROVAL_STATE
+                    )
                     if before is None or before.identity != identity:
                         return self.refuse(
                             "The proposed target changed; observe the page again.",
@@ -524,10 +562,13 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                         ActionApproval(action=operation, target=target.label, reason=reason)
                     )
                     if not approved:
+                        active_policy.declined = True
                         return self.refuse(
                             f"The user declined: {reason}; choose another approach or finish"
                         )
-                    after = await _target_state(browser, index, text_input=False)
+                    after = await _target_state(
+                        browser, index, text_input=False, state_script=_SECTION_APPROVAL_STATE
+                    )
                     if (
                         after is None
                         or after.identity != before.identity
@@ -567,6 +608,12 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 result = await self.switch_owned(payload, browser)
             elif operation == "navigate":
                 result = await self.navigate_fast(params, browser)
+            elif operation == "visit_pages":
+                # Not through the upstream executor: its 180 s action timeout would
+                # include time spent waiting for the user to approve a nested click.
+                result = await self.visit_pages(params, browser)
+            elif operation == "rank_values":
+                result = await self.rank_observed_values(params, browser)
             else:
                 result = await cast(Any, super()).act(action, browser, *args, **kwargs)
             active_policy.blocked_reason = None
@@ -608,6 +655,63 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
             memory = f"Opened new tab with URL {url}" if new_tab else f"Navigated to {url}"
             return ActionResult(extracted_content=memory, long_term_memory=memory)
 
+        async def rank_observed_values(self, params: dict[str, Any], browser: Any) -> ActionResult:
+            log = active_policy.evidence
+            if log is None:
+                return self.refuse("Ranking observed values is unavailable.")
+            page = await browser.get_current_page()
+            if page is not None:
+                current = await read_page_text(page)
+                log.record_page(current.url, current.title, current.text)
+            ranking = log.rank(RankValuesAction.model_validate(params))
+            return ActionResult(extracted_content=ranking, long_term_memory=ranking[:3000])
+
+        async def visit_pages(self, params: dict[str, Any], browser: Any) -> ActionResult:
+            runner = active_policy.local_path
+            if runner is None:
+                return self.refuse("Visiting several pages at once is unavailable.")
+            create_action = cast(Any, self.registry.create_action_model())
+            act = self.act_general
+
+            class PolicyActions:
+                async def click(self, backend_node_id: int) -> str | None:
+                    await browser.get_browser_state_summary(include_screenshot=False, cached=False)
+                    selectors = await browser.get_selector_map()
+                    index = next(
+                        (
+                            index
+                            for index, node in selectors.items()
+                            if node.backend_node_id == backend_node_id
+                        ),
+                        None,
+                    )
+                    if index is None:
+                        return "The chosen link is not clickable in the current view."
+                    return await self._run({"click": {"index": index}})
+
+                async def open(self, url: str) -> str | None:
+                    return await self._run({"navigate": {"url": url, "new_tab": False}})
+
+                async def _run(self, action: dict[str, dict[str, Any]]) -> str | None:
+                    result = await act(create_action.model_validate(action), browser)
+                    return result.error
+
+            try:
+                path = await runner.run(
+                    VisitPagesAction.model_validate(params), browser, PolicyActions()
+                )
+            except (RuntimeError, ValueError, TimeoutError) as error:
+                return ActionResult(
+                    error=f"Visiting pages failed ({type(error).__name__}); open them one by one."
+                )
+            if path.error is not None:
+                return ActionResult(error=path.error)
+            return ActionResult(
+                extracted_content=f"{path.summary}\n{path.page_text}".strip(),
+                long_term_memory=path.summary,
+                include_extracted_content_only_once=bool(path.page_text),
+            )
+
         async def focused_index(self, browser: Any, *, refresh: bool = False) -> int | None:
             """Index of the focused field; refreshes the page map only when it is missing."""
             if refresh:
@@ -646,7 +750,9 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
         ) -> str:
             from urllib.parse import urlsplit
 
-            name = target.label if target is not None else "field"
+            # Page labels often carry layout spaces and a trailing colon.
+            name = " ".join(target.label.split()).rstrip(" :*") if target is not None else ""
+            name = name or "field"
             if operation == "input":
                 text = (
                     "••••"
@@ -669,6 +775,11 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 return "Scrolled down" if params.get("down", True) else "Scrolled up"
             if operation == "switch":
                 return f"Switched to tab {params.get('tab_id', '')}"
+            if operation == "rank_values":
+                return f"Comparing all “{params.get('unit', '')}” values"
+            if operation == "visit_pages":
+                count = len(params.get("stops", []))
+                return f"Visiting {count} page{'' if count == 1 else 's'} in one go"
             return {
                 "extract": "Read the page",
                 "done": "Prepared the answer",
@@ -697,6 +808,20 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
     if active_policy.model_authored:
         tools.registry.exclude_action("evaluate")
         tools.registry.exclude_action("upload_file")
+        if active_policy.evidence is not None:
+
+            @cast(Any, tools.registry.action)(RANK_VALUES_DESCRIPTION, param_model=RankValuesAction)
+            async def rank_values(params: RankValuesAction) -> ActionResult:
+                raise RuntimeError("rank_values is dispatched by the General action policy.")
+
+        if active_policy.local_path is not None:
+
+            @cast(Any, tools.registry.action)(
+                VISIT_PAGES_DESCRIPTION, param_model=VisitPagesAction, terminates_sequence=True
+            )
+            async def visit_pages(params: VisitPagesAction) -> ActionResult:
+                raise RuntimeError("visit_pages is dispatched by the General action policy.")
+
         return tools
     allowed = {"navigate", "go_back", "wait", "scroll", "find_text", "switch", "done"}
     if active_policy.approve is not None:

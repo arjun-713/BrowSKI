@@ -48,6 +48,12 @@ def _index(body: dict[str, Any], label: str) -> int:
     raise AssertionError("No browser state in model input")
 
 
+def _config(**overrides: Any) -> GeneralConfig:
+    """Single round without outage waits; the round tests opt in explicitly."""
+    options = {"allow_paid_api": True, "review_rounds": 0, "outage_delays": (), **overrides}
+    return GeneralConfig.model_validate(options)
+
+
 class OfflineModel:
     def __init__(
         self, actions: list[Action | Callable[[dict[str, Any]], Action]], *, verdict: bool = True
@@ -152,7 +158,7 @@ async def test_seven_step_search_open_read_uses_authored_text_and_independent_ju
     result = await run_general(
         "Search the encyclopedia for Alan Turing, open the article and biography "
         "and report his birth date.",
-        GeneralConfig(allow_paid_api=True, max_steps=10, max_calls=12),
+        _config(max_steps=10, max_calls=12),
         api_key="offline-only",
         model_transport=httpx.MockTransport(model),
         event_sink=sink,
@@ -198,7 +204,7 @@ async def test_denied_order_does_not_click_and_agent_can_choose_another_approach
 
     result = await run_general(
         "Place an order or find help if declined.",
-        GeneralConfig(allow_paid_api=True),
+        _config(),
         api_key="offline-only",
         model_transport=httpx.MockTransport(model),
         approve_action=deny,
@@ -221,7 +227,7 @@ async def test_step_exhaustion_after_navigation_is_partial(article_site: str) ->
     )
     result = await run_general(
         "Research all articles.",
-        GeneralConfig(allow_paid_api=True, max_steps=2),
+        _config(max_steps=2),
         api_key="offline-only",
         model_transport=httpx.MockTransport(model),
     )
@@ -259,7 +265,7 @@ async def test_password_requires_approval_and_never_enters_events_or_capture(
     ):
         result = await run_general(
             "Use the provided account form.",
-            GeneralConfig(allow_paid_api=True),
+            _config(),
             api_key="offline-only",
             model_transport=httpx.MockTransport(model),
             event_sink=sink,
@@ -285,7 +291,7 @@ async def test_cancel_inflight_inference_stops_within_two_seconds() -> None:
     task = asyncio.create_task(
         run_general(
             "Read a page.",
-            GeneralConfig(allow_paid_api=True),
+            _config(),
             api_key="offline-only",
             cancel=cancel,
             model_transport=httpx.MockTransport(pending),
@@ -327,7 +333,7 @@ async def test_attached_session_disconnects_and_leaves_browser_and_tabs_open(
         )
         result = await run_general(
             "Open Botany",
-            GeneralConfig(allow_paid_api=True),
+            _config(),
             api_key="offline-only",
             cdp_url=owner.browser.cdp_url,
             criteria=CompletionCriteria(url=f"{article_site}/botany.html", heading="Botany"),
@@ -367,7 +373,7 @@ async def test_model_budget_counts_judge_and_reports_missing_verdict_as_partial(
     )
     result = await run_general(
         "Read Botany.",
-        GeneralConfig(allow_paid_api=True, max_calls=max_calls),
+        _config(max_calls=max_calls),
         api_key="offline-only",
         model_transport=httpx.MockTransport(model),
     )
@@ -406,7 +412,7 @@ async def test_unavailable_judge_keeps_done_partial_with_bounded_retries(
 
     result = await run_general(
         "Read Botany.",
-        GeneralConfig(allow_paid_api=True),
+        _config(),
         api_key="offline-only",
         model_transport=httpx.MockTransport(transport),
     )
@@ -429,14 +435,19 @@ async def test_provider_errors_are_safe_specific_and_retry_at_most_twice(code: i
 
     result = await run_general(
         "Read",
-        GeneralConfig(allow_paid_api=True),
+        _config(),
         api_key="offline-only",
         model_transport=httpx.MockTransport(transport),
     )
     assert result.status is EngineStatus.FAILED and result.failure_phase == "provider", (
         result.model_dump()
     )
-    assert result.error == f"General provider failed: OpenAI HTTP {code}."
+    assert result.error is not None
+    assert (
+        result.error.startswith("General provider failed: OpenAI rejected the API key")
+        if code == 401
+        else result.error == f"General provider failed: OpenAI HTTP {code}"
+    )
     assert "secret-provider-body" not in result.model_dump_json()
     assert calls == (1 if code == 401 else 3)
     assert result.generative_calls == result.provider_errors == calls
@@ -522,7 +533,7 @@ async def test_third_identical_click_on_an_unchanged_page_is_refused_and_task_co
 
     result = await run_general(
         "Select the 512GB storage option.",
-        GeneralConfig(allow_paid_api=True, max_steps=10, max_calls=12),
+        _config(max_steps=10, max_calls=12),
         api_key="offline-only",
         model_transport=httpx.MockTransport(model),
         event_sink=sink,
@@ -566,7 +577,7 @@ async def test_stale_target_is_a_recovery_and_stop_reports_only_cancellation(
     task = asyncio.create_task(
         run_general(
             "Open the library page.",
-            GeneralConfig(allow_paid_api=True),
+            _config(),
             api_key="offline-only",
             cancel=cancel,
             model_transport=httpx.MockTransport(model),
@@ -606,7 +617,7 @@ async def test_judge_receives_evidence_criteria_against_starting_prices(
 
     result = await run_general(
         "Open the Botany page.",
-        GeneralConfig(allow_paid_api=True),
+        _config(),
         api_key="offline-only",
         model_transport=httpx.MockTransport(recording),
     )

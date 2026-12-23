@@ -88,11 +88,13 @@ class AgentConfig:
     laya_checkpoint: str = ".browser-data/laya-browser-v19s"
     jev_endpoint: str = "https://api.typesafe.ai/v1/systemone"
 
-    general_max_steps: int = 60
-    general_max_calls: int = 150
-    general_timeout_seconds: int = 1800
-    general_max_failures: int = 3
+    general_max_steps: int = 200
+    general_max_calls: int = 600
+    general_timeout_seconds: int = 7200
+    general_max_failures: int = 5
     general_step_timeout: int = 180
+    general_approval_wait_seconds: int = 1800
+    general_local_navigation: bool = True
     general_search_engine: SearchEngine = SearchEngine.GOOGLE
     # "none" made precise multi-step work (e.g. configurators) unreliable live.
     general_reasoning_effort: ReasoningEffort = ReasoningEffort.LOW
@@ -199,6 +201,8 @@ _EXPECTED_KEYS: dict[str, set[str]] = {
         "general_timeout_seconds",
         "general_max_failures",
         "general_step_timeout",
+        "general_approval_wait_seconds",
+        "general_local_navigation",
         "general_search_engine",
         "general_reasoning_effort",
     },
@@ -316,14 +320,25 @@ def _engine_options(agent: Mapping[str, object]) -> AgentConfig:
         text_model=text("text_model", defaults.text_model),
         laya_checkpoint=text("laya_checkpoint", defaults.laya_checkpoint),
         jev_endpoint=endpoint,
-        general_max_steps=budget("general_max_steps", defaults.general_max_steps, 1, 200),
-        general_max_calls=budget("general_max_calls", defaults.general_max_calls, 1, 500),
+        general_max_steps=budget("general_max_steps", defaults.general_max_steps, 1, 1000),
+        general_max_calls=budget("general_max_calls", defaults.general_max_calls, 1, 3000),
         general_timeout_seconds=budget(
-            "general_timeout_seconds", defaults.general_timeout_seconds, 5, 7200
+            "general_timeout_seconds", defaults.general_timeout_seconds, 5, 43200
         ),
         general_max_failures=budget("general_max_failures", defaults.general_max_failures, 1, 10),
         general_step_timeout=budget(
             "general_step_timeout", defaults.general_step_timeout, 120, 600
+        ),
+        general_approval_wait_seconds=budget(
+            "general_approval_wait_seconds", defaults.general_approval_wait_seconds, 30, 14400
+        ),
+        general_local_navigation=_boolean(
+            {
+                "general_local_navigation": agent.get(
+                    "general_local_navigation", defaults.general_local_navigation
+                )
+            },
+            "general_local_navigation",
         ),
         general_search_engine=_enum_value(
             SearchEngine,

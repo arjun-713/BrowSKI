@@ -17,10 +17,8 @@ from browser_agent.cli.config import (
     parse_config,
 )
 from browser_agent.engines.contracts import EngineEvent, EngineResult, EngineStatus
-from browser_agent.engines.general import (
-    GeneralConfig,
-    _completion,  # pyright: ignore[reportPrivateUsage]
-)
+from browser_agent.engines.general import GeneralConfig
+from browser_agent.engines.general_completion import completion
 from browser_agent.engines.lifecycle import ActionApproval, TaskControl
 from browser_agent.extension.engine_tasks import result_extras, timeline_payload
 
@@ -33,19 +31,19 @@ def test_general_product_defaults_and_bounded_config_keys() -> None:
         defaults.general_max_steps,
         defaults.general_max_calls,
         defaults.general_timeout_seconds,
-    ) == (60, 150, 1800)
-    assert defaults.general_max_failures == 3 and defaults.general_step_timeout >= 120
+    ) == (200, 600, 7200)
+    assert defaults.general_max_failures == 5 and defaults.general_step_timeout >= 120
     general = GeneralConfig()
-    assert (general.max_steps, general.max_calls, general.timeout_seconds) == (60, 150, 1800)
-    assert general.max_failures == 3 and general.step_timeout >= 120
+    assert (general.max_steps, general.max_calls, general.timeout_seconds) == (200, 600, 7200)
+    assert general.max_failures == 5 and general.step_timeout >= 120
 
 
 @pytest.mark.parametrize(
     "key,value",
     [
         ("max_steps", 0),
-        ("max_calls", 501),
-        ("timeout_seconds", 7201),
+        ("max_calls", 3001),
+        ("timeout_seconds", 43201),
         ("max_failures", 0),
         ("step_timeout", 119),
     ],
@@ -60,9 +58,11 @@ def test_general_budget_bounds(key: str, value: int) -> None:
     [
         ("general_max_steps", 0),
         ("general_max_calls", True),
-        ("general_timeout_seconds", 7201),
+        ("general_timeout_seconds", 43201),
         ("general_max_failures", 11),
         ("general_step_timeout", 119),
+        ("general_approval_wait_seconds", 29),
+        ("general_local_navigation", 1),
     ],
 )
 def test_toml_general_budget_validation(key: str, value: object) -> None:
@@ -83,7 +83,7 @@ def test_toml_keeps_explicit_fast_choice_and_accepts_old_files() -> None:
     document["agent"].update(engine="fast", text_provider="disabled", allow_paid_api=False)
     config = parse_config(document)
     assert config.agent.engine is ExecutionEngine.FAST and not config.agent.allow_paid_api
-    assert config.agent.general_max_steps == 60
+    assert config.agent.general_max_steps == 200
     document["agent"] = {"orchestrator": "langgraph"}
     config = parse_config(document)
     assert config.agent.engine is ExecutionEngine.GENERAL and config.agent.allow_paid_api
@@ -116,7 +116,14 @@ def test_panel_event_and_result_fields_are_bounded_and_structured() -> None:
     assert result_extras(result) == {
         "answer": "Partial answer",
         "verdict": {"verified": False, "reason": "More evidence is needed."},
-        "stats": {"steps": 3, "actions": 2, "modelCalls": 4, "durationMs": 124},
+        "stats": {
+            "steps": 3,
+            "actions": 2,
+            "modelCalls": 4,
+            "localDecisions": 0,
+            "tokens": 0,
+            "durationMs": 124,
+        },
     }
     assert "answer" not in result_extras(result.model_copy(update={"answer": None}))
     for fields in ({"label": "a" * 161}, {"detail": "a" * 501}, {"page_url": "file:///secret"}):
@@ -156,12 +163,12 @@ def test_done_alone_never_proves_completion(
                 else {"verdict": verdict, "failure_reason": "Judge rejected the outcome"}
             )
 
-    status, reason = _completion(cast(Any, History()), None, None, steps=3, max_steps=60, actions=2)
+    status, reason = completion(cast(Any, History()), None, None, steps=3, max_steps=60, actions=2)
     assert status is expected and reason
     assert reason != "Agent final message", "the answer is not repeated as the verdict"
     if done and success is False:
         # Without any executed action, an agent-reported failure means it was blocked.
-        idle, _ = _completion(cast(Any, History()), None, None, steps=1, max_steps=60, actions=0)
+        idle, _ = completion(cast(Any, History()), None, None, steps=1, max_steps=60, actions=0)
         assert idle is EngineStatus.BLOCKED
 
 
@@ -201,7 +208,7 @@ async def test_missing_key_is_actionable_and_general_dispatch_passes_relay_and_b
 
     async def run(goal: str, options: GeneralConfig, **kwargs: Any) -> EngineResult:
         observed.update(kwargs)
-        assert options.max_steps == 72 and options.max_calls == 150 and options.max_failures == 3
+        assert options.max_steps == 72 and options.max_calls == 600 and options.max_failures == 5
         return EngineResult(status=EngineStatus.BLOCKED, provider="openai", model="fixture")
 
     monkeypatch.setattr(product, "configured_openai_api_key", lambda: "offline-only")
