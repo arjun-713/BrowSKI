@@ -1,6 +1,6 @@
 # BROWSKI 2.0 migration checkpoint
 
-**Status: TARGET / IN MIGRATION.** Updated 2026-12-23.
+**Status: TARGET / IN MIGRATION.** Updated 2026-12-24.
 Canonical plan: root `ARCHITECTURE_PLAN.md`; workflow: root `AGENTS.md`.
 This checkpoint replaces the accumulated phase diary; detailed decisions and
 historical validation remain in ADR-022–030, the evaluation plan and Git history.
@@ -69,6 +69,17 @@ inference stays off. No hosted fallback or live Jev request has been made.
   page instead of planning.
   Not measured: public websites, files on other hosts, and drop-only pages with the live model
   (automated test only).
+- **Whole forms in one action: done** (`engines/form_scan.py`, `engines/form_filler.py`; ADR-036).
+  Measured with gpt-6-luna on `low` in the packaged extension, on one real Google Form with 30
+  required questions, 22 of them scored by Google (`examples/challenge-form`). Before: 172 s, 29
+  model calls, 440,000 tokens, one run. With `fill_form`: 35–44 s in seven runs, 5 to 6 model calls,
+  65,000–79,000 tokens, scores 22, 22, 22, 22, 21, 20 and 21 of 22.
+  Two changes followed. The model notes its working before an answer: the same decision repeated on
+  the live page had full marks in 10 of 16 tries before and 23 of 28 after. At the user's request
+  the five questions that were ever missed were then made easier, so later scores do not compare
+  with the earlier ones: 24 of 24 repeats and three full runs (35–38 s) had full marks.
+  The practice-site invoice task still works; its first part took 39 s instead of 59–64 s (one run).
+  Not measured: other public forms, forms with several pages, forms in embedded pages.
 - **Address of tabs that a page opens: fixed** (`extension/agent_relay.py`, extension 0.4.8). Browser
   Use ignores address changes until it has added a new tab, so such a tab could stay `about:blank`
   for the agent. The relay now repeats the address after that. Same packaged test, three at a time:

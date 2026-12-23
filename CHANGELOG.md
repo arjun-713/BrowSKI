@@ -26,6 +26,9 @@ This file records user-visible changes. BROWSKI is currently preparing version
   you approve the later upload once, when it is planned (ADR-035).
 - Uploads also work on pages that only accept files by drag and drop. You are not asked about an
   upload that the page cannot take yet, or about a file that its field already holds.
+- Long forms, surveys and quizzes are answered in one go: the agent reads every question first,
+  answers them together, checks each answer on the page and only then presses the form's button
+  (ADR-036). `examples/challenge-form` is a 30-question Google Form to try it on.
 - `examples/practice-site` is a small booking website for trying forms, invoices, uploads and
   planned checks by hand.
 - See the agent's own mouse and keyboard: an orange pointer glides to what it uses, a

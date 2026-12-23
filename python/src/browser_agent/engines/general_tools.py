@@ -33,6 +33,13 @@ from browser_agent.engines.file_upload import (
     already_held,
     upload_file,
 )
+from browser_agent.engines.form_filler import (
+    FILL_FORM_DESCRIPTION,
+    FillFormAction,
+    FormFiller,
+    wait_for_next_page,
+)
+from browser_agent.engines.form_scan import FormPage, FormPageCalls, FormQuestion
 from browser_agent.engines.later_checks import (
     STOP_CHECKS_DESCRIPTION,
     CheckLater,
@@ -61,7 +68,12 @@ from browser_agent.engines.native_fields import (
     validate_native_date,
 )
 from browser_agent.engines.option_scan import OptionGroup, ScannedOption
-from browser_agent.engines.owned_tabs import OwnedTab, TabStateChanged, focus_owned_tab
+from browser_agent.engines.owned_tabs import (
+    OwnedTab,
+    TabStateChanged,
+    focus_owned_tab,
+    wait_until_shown,
+)
 from browser_agent.engines.page_calls import PageFileError
 from browser_agent.engines.page_table import (
     RECALL_PAGES_DESCRIPTION,
@@ -144,7 +156,9 @@ _COUNTS_AS_DONE = (
 )
 _PAGE_TEXT_TOOLS = frozenset({"rank_values", "tabulate_pages", "recall_pages"})
 _PAGE_INPUTS = frozenset({"click", "input", "select_dropdown", "send_keys"})
-_PAGE_CHANGING_TOOLS = frozenset({"product_options", "upload_attachment", "visit_pages"})
+_PAGE_CHANGING_TOOLS = frozenset(
+    {"fill_form", "product_options", "upload_attachment", "visit_pages"}
+)
 # A whole table must survive the summarizing of older steps.
 _PAGE_TEXT_MEMORY_CHARS = 6_000
 
@@ -181,6 +195,8 @@ class InteractionPolicy:
     declined: bool = False
     evidence: EvidenceLog | None = None
     attachments: Attachments | None = None
+    # The questions listed last; the numbers in later answers refer to it.
+    form: FormPage | None = None
     check_later: CheckLater | None = None
     # The planned occurrence this task carries out, if it is one.
     check: CheckRun | None = None
@@ -345,7 +361,8 @@ def search_engine_for(policy: InteractionPolicy) -> str:
 def _dispatched_tools(policy: InteractionPolicy) -> list[tuple[str, str, type[BaseModel]]]:
     """The tools that ``act_general`` runs itself: name, description and parameters."""
     offered: list[tuple[str, str, type[BaseModel]]] = [
-        ("product_options", PRODUCT_OPTIONS_DESCRIPTION, ProductOptionsAction)
+        ("product_options", PRODUCT_OPTIONS_DESCRIPTION, ProductOptionsAction),
+        ("fill_form", FILL_FORM_DESCRIPTION, FillFormAction),
     ]
     if policy.evidence is not None:
         offered += [
@@ -808,6 +825,8 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 result = await self.visit_pages(params, browser)
             elif operation == "product_options":
                 result = await self.product_options(params, browser)
+            elif operation == "fill_form":
+                result = await self.fill_form(params, browser, url)
             elif operation == "check_later":
                 result = await self.check_later(params, browser)
             elif operation == "stop_checks":
@@ -821,7 +840,11 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
             elif operation in _PAGE_TEXT_TOOLS:
                 result = await self.use_page_text(operation, params, browser)
             else:
+                focused = browser.agent_focus_target_id
                 result = await cast(Any, super()).act(action, browser, *args, **kwargs)
+                if operation == "click" and browser.agent_focus_target_id != focused:
+                    # Otherwise the next decision looks at an empty page and only waits.
+                    await wait_until_shown(browser)
             active_policy.blocked_reason = None
             # An executor return is an action result, not independent outcome
             # proof. Only the owned-tab verifier can set verified here.
@@ -911,6 +934,63 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 long_term_memory=chosen.record,
                 include_extracted_content_only_once=True,
             )
+
+        async def fill_form(
+            self, params: dict[str, Any], browser: Any, url: str | None
+        ) -> ActionResult:
+            """Choosing answers commits nothing; the form's button is an ordinary click."""
+
+            def refusal(_question: FormQuestion, option: str) -> str | None:
+                risk = classify_risk("click", RiskTarget(text=option))
+                if risk is None:
+                    return None
+                return f"“{option}” needs the user's approval ({risk[1]}): click it instead."
+
+            async def progress(label: str) -> None:
+                await active_policy.event(
+                    "action_finished", "fill_form", _bounded_label(label), url, True
+                )
+
+            try:
+                form = await FormFiller(browser, refusal, progress).run(
+                    FillFormAction.model_validate(params), active_policy.form
+                )
+            except (RuntimeError, ValueError, TimeoutError) as error:
+                return ActionResult(error=f"{error} Use the ordinary actions for this form.")
+            active_policy.form = form.page or active_policy.form
+            if form.error is not None:
+                return ActionResult(error=form.error)
+            if active_policy.evidence is not None and form.record:
+                active_policy.evidence.record_configuration(form.record)
+            summary = form.summary
+            if form.press is not None and form.page is not None:
+                problem = await self.press_form_button(form.press, browser)
+                if problem is None:
+                    await wait_for_next_page(browser, form.page)
+                pressed = f"Then pressed “{form.press}”; check what the page shows now."
+                summary += f"\n{problem or pressed}"
+            return ActionResult(
+                extracted_content=summary,
+                long_term_memory=form.record or None,
+                include_extracted_content_only_once=True,
+            )
+
+        async def press_form_button(self, name: str, browser: Any) -> str | None:
+            """Press it like any other button, so risky ones still ask; the problem, if any."""
+            node_id = await (await FormPageCalls.open(browser)).button(name)
+            await browser.get_browser_state_summary(include_screenshot=False, cached=False)
+            index = next(
+                (
+                    number
+                    for number, node in (await browser.get_selector_map()).items()
+                    if node.backend_node_id == node_id
+                ),
+                None,
+            )
+            if index is None:
+                return f"“{name}” could not be reached; press it yourself."
+            error = await self.press(index, browser)
+            return f"“{name}” was not pressed: {error}" if error else None
 
         async def check_later(self, params: dict[str, Any], browser: Any) -> ActionResult:
             """Hand a later check to the caller, tied to the page the agent is on."""
@@ -1209,6 +1289,9 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 if not choices:
                     return "Reading the product options"
                 return _bounded_label(f"Choosing {', '.join(choices)}")
+            if operation == "fill_form":
+                count = len(params.get("answers", []))
+                return f"Filling in {count} answers" if count else "Reading the form's questions"
             if operation == "check_later":
                 return _bounded_label(f"Planning a check: {params.get('title', '')}")
             if operation == "stop_checks":

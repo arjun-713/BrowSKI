@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from dataclasses import dataclass
@@ -12,6 +13,7 @@ from browser_agent.engines.browser_use_runtime import is_http_url, read_page_evi
 from browser_agent.engines.contracts import PageEvidence
 
 MAX_TASK_TABS = 8
+_SHOWN_SECONDS = 5.0
 
 
 class TabStateChanged(RuntimeError):
@@ -97,3 +99,22 @@ async def focus_owned_tab(browser: Any, tab: OwnedTab) -> None:
         raise
     except Exception as error:
         raise TabStateChanged(invoked=True) from error
+
+
+async def wait_until_shown(browser: Any) -> None:
+    """Give a tab that a click opened a bounded time to show its first content."""
+    clock = asyncio.get_running_loop().time
+    end = clock() + _SHOWN_SECONDS
+    while clock() < end:
+        try:
+            page = await browser.get_current_page()
+            shown = await page.evaluate(
+                "() => location.href !== 'about:blank' && document.readyState !== 'loading' &&"
+                " !!document.body && document.body.innerText.trim().length > 0"
+            )
+        except Exception:
+            # The tab is still being attached or its document is being replaced.
+            shown = False
+        if str(shown).lower() == "true":
+            return
+        await asyncio.sleep(0.15)

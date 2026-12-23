@@ -1,0 +1,102 @@
+<!doctype html><title>Long form</title>
+<style>
+  body { font: 16px sans-serif; margin: 0 } main { max-width: 600px; margin: auto }
+  .gap { height: 700px } .trap { position: absolute; left: -9999px }
+  [role=radio], [role=checkbox] { width: 20px; height: 20px; border: 1px solid; display: inline-block }
+  [aria-checked=true] { background: #36c }
+  [role=listbox], [role=combobox] { border: 1px solid; width: 220px; padding: 8px }
+  .popup { position: absolute; background: #fff; border: 1px solid; width: 220px;
+    transition: transform .2s; transform: translateY(-30px) }
+  .popup.open { transform: none } .popup [role=option] { padding: 6px }
+</style>
+<nav><input aria-label="Search this site"></nav>
+<main><form id="form" action="/ignored">
+  <h1>Application</h1>
+  <fieldset><legend>1. Which plan? *</legend>
+    <label><input type="radio" name="plan" value="a" required> Small</label>
+    <label><input type="radio" name="plan" value="b" id="team"> Team</label>
+    <label><input type="radio" name="plan" value="c"> Team plus</label></fieldset>
+  <p><label for="name">Your name</label> <input id="name" required maxlength="20"></p>
+  <div class="gap"></div>
+  <div role="listitem"><div role="heading" id="h3">3. Best colour? *</div>
+    <div role="radiogroup" aria-labelledby="h3" aria-required="true" data-group>
+      <label><div role="radio" aria-checked="false" aria-label="Red" tabindex="0"></div> Red</label>
+      <label><div role="radio" aria-checked="false" aria-label="Blue" tabindex="-1"></div> Blue</label>
+    </div></div>
+  <div role="listitem"><div role="heading" id="h4">4. Which days suit you?</div>
+    <div role="list" aria-labelledby="h4">
+      <label><div role="checkbox" aria-checked="false" aria-label="Monday" tabindex="0"></div> Monday</label>
+      <label><div role="checkbox" aria-checked="true" aria-label="Tuesday" tabindex="0"></div> Tuesday</label>
+      <label><div role="checkbox" aria-checked="false" aria-label="Friday" tabindex="0"></div> Friday</label>
+    </div></div>
+  <div class="gap"></div>
+  <div role="listitem"><div role="heading" id="h5">5. Which city?</div>
+    <div role="listbox" aria-labelledby="h5" id="city">
+      <div role="option" data-value="" aria-selected="true">Choose</div>
+      <div role="option" data-value="Pune" aria-selected="false" hidden>Pune</div>
+      <div role="option" data-value="Delhi" aria-selected="false" hidden>Delhi</div></div></div>
+  <p><span id="h6">Team size</span>
+    <div role="combobox" aria-labelledby="h6" aria-haspopup="listbox" id="size" tabindex="0">Select…</div></p>
+  <p><label>Country <select id="country"><option value="">Pick one</option>
+    <option value="in">India</option><option value="nl">Netherlands</option></select></label></p>
+  <p><label>Start date <input type="date" id="start"></label></p>
+  <p><label>People <input type="number" id="people" min="1"></label></p>
+  <p><label>Why us?<br><textarea id="why" rows="2"></textarea></label></p>
+  <p><label>Nickname <input id="controlled"></label></p>
+  <p><label><input type="checkbox" id="terms" required> I accept the terms</label></p>
+  <p><label>Card number <input name="cardnumber"></label></p>
+  <p><label>Password <input type="password"></label></p>
+  <p class="trap" aria-hidden="true"><label>Leave empty <input name="website"></label></p>
+  <p><label>Switched off <input disabled></label></p>
+  <div id="more"></div>
+  <button type="button" id="clear">Clear form</button>
+  <button type="submit">Send application</button>
+</form></main>
+<script>
+  const $ = selector => document.querySelector(selector);
+  document.querySelectorAll('[role=radio],[role=checkbox]').forEach(e => e.onclick = event => {
+    // Only real mouse input counts here, as on some sites.
+    if (!event.isTrusted && !event.detail && e.getAttribute('aria-label') === 'Friday') return;
+    if (e.getAttribute('role') === 'radio')
+      e.closest('[role=radiogroup]').querySelectorAll('[role=radio]')
+        .forEach(other => other.setAttribute('aria-checked', String(other === e)));
+    else e.setAttribute('aria-checked', String(e.getAttribute('aria-checked') !== 'true'));
+  });
+  function menu(host, names, choose) {
+    host.onclick = () => {
+      if ($('.popup')) return;
+      const box = document.createElement('div');
+      box.className = 'popup';
+      box.innerHTML = names.map(name => `<div role="option" aria-selected="false">${name}</div>`).join('');
+      const at = host.getBoundingClientRect();
+      box.style.left = `${at.left}px`; box.style.top = `${at.bottom + scrollY}px`;
+      document.body.append(box);
+      requestAnimationFrame(() => requestAnimationFrame(() => box.classList.add('open')));
+      box.onclick = event => {
+        const name = event.target.textContent;
+        setTimeout(() => { choose(name); box.remove(); }, 80);
+      };
+    };
+    document.addEventListener('keydown', event => event.key === 'Escape' && $('.popup')?.remove());
+  }
+  menu($('#city'), ['Pune', 'Delhi'], name => $('#city').querySelectorAll('[role=option]').forEach(e => {
+    e.setAttribute('aria-selected', String(e.dataset.value === name)); e.hidden = e.dataset.value !== name; }));
+  menu($('#size'), ['1 to 9', '10 to 99'], name => { $('#size').textContent = name; });
+  // Like a framework: the page keeps its own value and writes it back.
+  let kept = '';
+  $('#controlled').addEventListener('input', event => { kept = event.target.value.toUpperCase(); });
+  $('#controlled').addEventListener('input', event => { event.target.value = kept; });
+  $('#team').addEventListener('change', () => { $('#more').innerHTML =
+    '<p><label>Team name <input id="teamname" required></label></p>'; });
+  $('#form').onsubmit = event => {
+    event.preventDefault();
+    const on = role => [...document.querySelectorAll(`[role=${role}][aria-checked=true]`)]
+      .map(e => e.getAttribute('aria-label'));
+    const sent = {plan: $('#form').plan.value, name: $('#name').value, colour: on('radio'),
+      days: on('checkbox'), city: $('#city [aria-selected=true]').textContent,
+      size: $('#size').textContent, country: $('#country').value, start: $('#start').value,
+      people: $('#people').value, why: $('#why').value, nick: $('#controlled').value,
+      terms: $('#terms').checked, trap: $('[name=website]').value, team: $('#teamname')?.value};
+    document.body.innerHTML = `<h1>Thank you</h1><pre id="sent">${JSON.stringify(sent)}</pre>`;
+  };
+</script>

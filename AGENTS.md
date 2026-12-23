@@ -134,6 +134,8 @@ APIs/events, never by linking agent internals.** Full rationale:
   `file_upload.py` own attached files; `later_checks.py` owns planned checks (ADR-034).
   `file_download.py` takes files from pages through the page itself (ADR-035): never read the
   user's Downloads folder, and never open the relay to `Fetch`, `IO` or cookies for it.
+  `form_scan.py`/`form_filler.py` answer a whole form in one action (ADR-036): the form's button is
+  always an ordinary click under the action policy, and only after every answer was read back.
   After `check_later`, waiting and page input are refused in code, not only by prompt.
   An approval must carry its real deadline (`expiresAt`) to the panel.
   `attachment_store.py` keeps files owner-only until the task ends. `check_schedule.py`
