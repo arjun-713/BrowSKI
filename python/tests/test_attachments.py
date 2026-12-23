@@ -153,7 +153,7 @@ _UPLOAD_PAGE = """<title>Apply</title><h1>Apply</h1>
 
 
 @_real_chrome
-async def test_uploads_the_exact_bytes_after_one_approval_per_site(tmp_path: Path) -> None:
+async def test_uploads_the_exact_bytes_only_after_approval(tmp_path: Path) -> None:
     import hashlib
     from functools import partial
     from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -174,7 +174,7 @@ async def test_uploads_the_exact_bytes_after_one_approval_per_site(tmp_path: Pat
     )
     Thread(target=server.serve_forever, daemon=True).start()
     asked: list[ActionApproval] = []
-    answers = [False, True, True]
+    answers = [False, True, True, True]
 
     async def approve(request: ActionApproval) -> bool:
         asked.append(request)
@@ -240,8 +240,13 @@ async def test_uploads_the_exact_bytes_after_one_approval_per_site(tmp_path: Pat
             assert (await log())[-1] == ["made", *expected[1:]]
             useless = await upload(photo.name, "nothing")
             assert "did not ask for a file" in useless.error
-            # The resume was approved once for this site, the photo once.
-            assert len(asked) == 3
+            # Every upload is approved; the corrected second resume attempt did not ask again.
+            assert [request.target.split(" to ")[0] for request in asked] == [
+                resume.name,
+                resume.name,
+                resume.name,
+                photo.name,
+            ]
     finally:
         server.shutdown()
         server.server_close()

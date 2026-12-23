@@ -138,7 +138,7 @@ class InteractionPolicy:
     declined: bool = False
     evidence: EvidenceLog | None = None
     attachments: Attachments | None = None
-    # (file, website) pairs the user already approved in this task.
+    # (file, website) pairs approved but not sent yet, so a corrected attempt does not ask twice.
     approved_uploads: set[tuple[str, str]] = field(default_factory=set[tuple[str, str]])
 
     def repeats_without_progress(self, signature: str) -> bool:
@@ -816,7 +816,7 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
             )
 
         async def upload_attachment(self, params: dict[str, Any], browser: Any) -> ActionResult:
-            """Send one attached file to the current website, approved once per website."""
+            """Send one attached file to the current website after the user approved it."""
             from urllib.parse import urlsplit
 
             request = UploadAttachmentAction.model_validate(params)
@@ -857,6 +857,7 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 done = await upload_file(browser, path, request.index, click)
             except (UploadError, TimeoutError) as error:
                 return ActionResult(error=str(error) or "The page did not respond in time.")
+            active_policy.approved_uploads.discard((path.name, host))
             return ActionResult(extracted_content=done, long_term_memory=done)
 
         async def visit_pages(self, params: dict[str, Any], browser: Any) -> ActionResult:

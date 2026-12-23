@@ -30,7 +30,7 @@ UPLOAD_ATTACHMENT_DESCRIPTION = (
     "invoice and so on). Give the attached file's name, and the index of the upload button "
     "or file field, or leave index out when the page has only one file field. Use this "
     "instead of clicking an upload button, which would open a file window on the user's "
-    "screen. The user approves each file once per website. Check afterwards that the page "
+    "screen. The user approves every upload. Check afterwards that the page "
     "shows the file, then submit the form if the task asks for it."
 )
 

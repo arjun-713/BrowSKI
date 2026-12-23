@@ -340,3 +340,72 @@ async def test_general_works_in_the_users_tab_and_asks_before_a_risky_click(
     assert (result.status.value == "cancelled") is (response == "stop")
     assert tab.url.endswith("/receipt.html") is (response == "approve")
     assert not tab.is_closed(), "the user's tab stays open"
+
+
+@pytest.mark.parametrize("attached_harness", ["general"], indirect=True)
+async def test_general_reads_and_uploads_a_file_attached_in_the_panel(
+    attached_harness: ProductHarness,
+    article_site: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The file travels panel, service, relay and page; scripted inference proves plumbing."""
+    import hashlib
+
+    from browser_agent.engines import general, product
+    from browser_agent.engines.contracts import EngineResult
+    from browser_agent.engines.general import GeneralConfig
+
+    (tmp_path / "apply.html").write_text("""
+        <h1>Apply</h1><label>Resume<input type="file" id="cv"></label><p id="hash"></p>
+        <script>document.querySelector('#cv').onchange = async event => {
+          const bytes = await event.target.files[0].arrayBuffer();
+          const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+          document.querySelector('#hash').textContent =
+            [...digest].map(b => b.toString(16).padStart(2, '0')).join('');
+          document.querySelector('h1').textContent = 'Resume received';
+        }</script>
+    """)
+    # Longer than one transfer piece in the panel.
+    resume = tmp_path / "resume.txt"
+    resume.write_text("Reference code BRW-2044\n" + "experience line\n" * 60_000)
+    requests: list[str] = []
+    original_run = general.run_general
+
+    def offline_model(request: httpx.Request) -> httpx.Response:
+        requests.append(request.read().decode())
+        match len(requests):
+            case 1:
+                url = f"{article_site}/apply.html"
+                return _offline_reply({"navigate": {"url": url, "new_tab": False}})
+            case 2:
+                return _offline_reply({"read_attachment": {"file": "resume.txt"}})
+            case 3:
+                return _offline_reply({"upload_attachment": {"file": "resume.txt"}})
+            case _:
+                return _offline_reply({"done": {"text": "Uploaded resume.txt.", "success": True}})
+
+    async def offline_run(goal: str, config: GeneralConfig, **kwargs: Any) -> EngineResult:
+        bounded = config.model_copy(update={"max_calls": 5, "max_steps": 6, "review_rounds": 0})
+        transport = httpx.MockTransport(offline_model)
+        return await original_run(goal, bounded, model_transport=transport, **kwargs)
+
+    monkeypatch.setattr(general, "run_general", offline_run)
+    monkeypatch.setattr(product, "configured_openai_api_key", lambda: "offline-fixture-only")
+    panel, tab = attached_harness.panel, attached_harness.demo
+    await expect_outcome(panel, f"{article_site}/apply.html", "Resume received")
+    await panel.get_by_label("Attach reference files").set_input_files(resume)
+    await expect(panel.get_by_role("button", name="Remove resume.txt")).to_be_visible()
+    await send_task(panel, f"Upload my resume at {article_site}/apply.html")
+
+    question = panel.get_by_role("heading", name="Upload “resume.txt” to 127.0.0.1?")
+    await expect(question).to_be_visible(timeout=50_000)
+    assert await tab.locator("#hash").inner_text() == "", "nothing is sent before approval"
+    await panel.get_by_role("button", name="Approve action", exact=True).click()
+    await expect(stamp(panel, "Verified")).to_be_visible(timeout=30_000)
+    digest = hashlib.sha256(resume.read_bytes()).hexdigest()
+    assert await tab.locator("#hash").inner_text() == digest
+    assert "resume.txt" in requests[0], "the model is told which files exist"
+    assert "Reference code BRW-2044" in requests[2]
+    store = attached_harness.service.socket_path.with_suffix(".attachments")
+    assert not store.exists() or not any(store.iterdir()), "the copy is deleted with the task"

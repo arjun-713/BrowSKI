@@ -18,11 +18,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function setup(status: "idle" | "running" = "idle", protocolReady = true) {
+function setup(
+  status: "idle" | "running" = "idle",
+  protocolReady = true,
+  engine: "general" | "legacy" = "legacy",
+) {
   const onDispatch = vi.fn().mockResolvedValue({});
   render(
     <TaskComposer
       protocolReady={protocolReady}
+      engine={engine}
       session={{ status }}
       events={[]}
       busy={false}
@@ -126,5 +131,50 @@ describe("composer interactions", () => {
       expect.stringContaining("exceed 4,000"),
     );
     expect(screen.queryByRole("button", { name: "Remove long.txt" })).toBeNull();
+  });
+
+  function attachPdf(): void {
+    const pdf = {
+      name: "invoice.pdf",
+      size: 3,
+      slice: () => ({ arrayBuffer: async () => new Uint8Array([97, 98, 99]).buffer }),
+    } as unknown as File;
+    fireEvent.change(screen.getByLabelText("Attach reference files"), {
+      target: { files: [pdf] },
+    });
+  }
+
+  it("sends an attached PDF to the runtime before the task that names it", async () => {
+    const { input, onDispatch } = setup("idle", true, "general");
+    attachPdf();
+    await screen.findByRole("button", { name: "Remove invoice.pdf" });
+    expect(screen.getByText(/asks before uploading it/)).toBeTruthy();
+    fireEvent.change(input, { target: { value: "What is the total?" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(onDispatch).toHaveBeenCalledTimes(2));
+    const [chunk, submit] = onDispatch.mock.calls.map(([message]) => message);
+    expect(chunk).toMatchObject({
+      type: "attachment.chunk",
+      chunk: { name: "invoice.pdf", size: 3, index: 0, data: "YWJj" },
+    });
+    // The file's text never enters the task itself.
+    expect(submit).toEqual({
+      type: "task.submit",
+      task: "What is the total?",
+      attachments: [chunk.chunk.attachmentId],
+    });
+    await waitFor(() => expect(input).toHaveProperty("value", ""));
+  });
+
+  it("does not start the task when a file could not be sent", async () => {
+    const { input, onDispatch } = setup("idle", true, "general");
+    onDispatch.mockResolvedValue({ error: "The native host is disconnected." });
+    attachPdf();
+    await screen.findByRole("button", { name: "Remove invoice.pdf" });
+    fireEvent.change(input, { target: { value: "What is the total?" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(onDispatch).toHaveBeenCalledOnce());
+    expect(input).toHaveProperty("value", "What is the total?");
+    expect(screen.getByRole("button", { name: "Remove invoice.pdf" })).toBeTruthy();
   });
 });

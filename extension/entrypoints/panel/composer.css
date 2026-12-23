@@ -10,6 +10,9 @@
 .composer-form {
     position: relative;
 }
+#composer-feedback > p {
+    margin: 8px 4px 0;
+}
 .task-outcome-fields {
     max-height: 32dvh;
     margin: 0 4px 8px;

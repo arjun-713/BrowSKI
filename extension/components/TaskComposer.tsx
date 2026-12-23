@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import type { RuntimeStatus, TimelineEvent } from "../src/protocol";
+import { attachmentChunks } from "../src/attachments";
 import { MAX_TASK_LENGTH } from "../src/composer-context";
 import { canStartTask, type RunControl } from "../src/run-controls";
 import { CommandMenu } from "./CommandMenu";
@@ -36,7 +37,9 @@ export function TaskComposer({
     status: session?.status,
     onControl: controlTask,
     initialTask,
+    readsFiles: engine === "general",
   });
+  const files = composer.context.flatMap(({ id, file }) => (file ? [{ id, file }] : []));
   const container = useRef<HTMLElement>(null);
   const [outcome, setOutcome] = useState<OutcomeDraft>({
     startUrl: "",
@@ -47,7 +50,8 @@ export function TaskComposer({
   const { setTrigger } = composer;
   const canSubmit = Boolean(protocolReady && session && canStartTask(session.status));
   const overLimit = composer.serializedTask.length > MAX_TASK_LENGTH;
-  const locked = busy || composer.reading;
+  const [sending, setSending] = useState(false);
+  const locked = busy || composer.reading || sending;
   const menuOpen = Boolean(composer.trigger);
   const active = Boolean(session && !canStartTask(session.status));
 
@@ -68,6 +72,25 @@ export function TaskComposer({
     return () => document.removeEventListener("pointerdown", closeOutside);
   }, [setTrigger]);
 
+  /** Hand every file to the local runtime; false when one could not be sent. */
+  async function sendFiles(): Promise<boolean> {
+    for (const { id, file } of files) {
+      try {
+        for await (const chunk of attachmentChunks(id, file)) {
+          const sent = await onDispatch({ type: "attachment.chunk", chunk });
+          if (sent.error) return false;
+        }
+      } catch {
+        // The file was moved, changed or deleted after it was chosen.
+        composer.setError(
+          `${file.name} can no longer be read. Remove it and attach it again.`,
+        );
+        return false;
+      }
+    }
+    return true;
+  }
+
   async function submitTask(event?: FormEvent<HTMLFormElement>): Promise<void> {
     event?.preventDefault();
     if (!canSubmit || locked || overLimit || !composer.task.trim()) return;
@@ -80,6 +103,19 @@ export function TaskComposer({
       return;
     }
     setOutcomeError(null);
+    if (files.length > 0 && engine !== "general") {
+      composer.setError("Attached files need the General engine. Change it in Settings.");
+      return;
+    }
+    setSending(files.length > 0);
+    try {
+      if (await sendFiles()) await submitText();
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function submitText(): Promise<void> {
     const detectedUrl = composer.serializedTask
       .match(/https?:\/\/[^\s"'<>]+/)?.[0]
       ?.replace(/[),.;]+$/, "");
@@ -93,6 +129,7 @@ export function TaskComposer({
             verification: { url: outcome.url.trim(), heading: outcome.heading.trim() },
           }
         : {}),
+      ...(files.length > 0 ? { attachments: files.map(({ id }) => id) } : {}),
     });
     if (!result.error) composer.clear();
   }
@@ -215,8 +252,8 @@ export function TaskComposer({
               <button
                 type="button"
                 className="icon-button"
-                title="Attach a text file"
-                aria-label="Attach a text file"
+                title={engine === "general" ? "Attach files" : "Attach a text file"}
+                aria-label={engine === "general" ? "Attach files" : "Attach a text file"}
                 disabled={locked}
                 onClick={() => composer.fileInput.current?.click()}
               >
@@ -276,7 +313,7 @@ export function TaskComposer({
           ref={composer.fileInput}
           type="file"
           multiple
-          accept=".txt,.md,.csv,.json"
+          accept={engine === "general" ? undefined : ".txt,.md,.csv,.json"}
           className="visually-hidden"
           aria-label="Attach reference files"
           tabIndex={-1}
@@ -301,7 +338,13 @@ export function TaskComposer({
             Task and references must fit within 4,000 characters.
           </p>
         )}
-        {composer.reading && <p className="footnote">Reading text files…</p>}
+        {composer.reading && <p className="footnote">Reading files…</p>}
+        {files.length > 0 && (
+          <p className="footnote">
+            BROWSKI can read {files.length === 1 ? "this file" : "these files"} with {model}{" "}
+            and asks before uploading {files.length === 1 ? "it" : "them"} to a website.
+          </p>
+        )}
       </div>
       <div className="composer-bottom">
         <button

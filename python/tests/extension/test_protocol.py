@@ -280,3 +280,37 @@ def test_managed_submission_rejects_unsafe_or_malformed_page_urls(url: object) -
                 },
             )
         )
+
+
+_FILE_ID = "3f2b8c1e-0000-4000-8000-000000000001"
+
+
+def test_validator_bounds_attachment_transfer() -> None:
+    validator = ExtensionMessageValidator()
+    validator.validate(_hello())
+    chunk: dict[str, object] = {
+        "attachmentId": _FILE_ID,
+        "name": "invoice.pdf",
+        "size": 3,
+        "index": 0,
+        "data": "YWJj",
+    }
+    task: dict[str, object] = {
+        "sessionId": "session-1",
+        "task": "Read it",
+        "attachments": [_FILE_ID],
+    }
+    validator.validate(_message("chunk", "runtime.attachment.chunk", chunk))
+    validator.validate(_message("task", "runtime.task.submit", task))
+    rejected: list[tuple[str, dict[str, object]]] = [
+        ("runtime.attachment.chunk", {**chunk, "attachmentId": "../../outside"}),
+        ("runtime.attachment.chunk", {**chunk, "size": 11 * 1024 * 1024}),
+        ("runtime.attachment.chunk", {**chunk, "index": -1}),
+        ("runtime.attachment.chunk", {**chunk, "path": "/etc/passwd"}),
+        ("runtime.task.submit", {**task, "attachments": []}),
+        ("runtime.task.submit", {**task, "attachments": [_FILE_ID, _FILE_ID]}),
+        ("runtime.task.submit", {**task, "attachments": ["/etc/passwd"]}),
+    ]
+    for number, (kind, payload) in enumerate(rejected):
+        with pytest.raises(ExtensionProtocolError):
+            validator.validate(_message(f"bad-{number}", kind, payload))

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   composeTask,
+  fileAttachment,
   getComposerTrigger,
   linkContext,
   listReferenceTabs,
@@ -20,8 +21,11 @@ export function useComposer({
   status,
   onControl,
   initialTask = "",
+  readsFiles,
 }: {
   status?: RuntimeStatus;
+  /** The engine opens files itself; otherwise small text files go into the task. */
+  readsFiles: boolean;
   initialTask?: string;
   onControl: (control: RunControl) => Promise<void>;
 }) {
@@ -111,14 +115,16 @@ export function useComposer({
       if (files.length + context.length > MAX_CONTEXT_ITEMS) {
         throw new Error("You can add up to 5 references. Remove one to add another.");
       }
-      const additions = await Promise.all(files.map(readTextAttachment));
+      const additions = readsFiles
+        ? files.map(fileAttachment)
+        : await Promise.all(files.map(readTextAttachment));
       const next = [...context, ...additions];
       if (validateContext(task, next)) setContext(next);
     } catch (failure) {
       setError(
         failure instanceof Error
           ? failure.message
-          : "The file could not be read. Try another text file.",
+          : "The file could not be read. Try another file.",
       );
     } finally {
       setReading(false);

@@ -1,3 +1,4 @@
+import { isAttachmentChunk, isAttachmentIdList } from "./attachments";
 import { isTrustedPanelSender } from "./panel-sender";
 import {
   isPlainRecord,
@@ -55,6 +56,17 @@ export function createPanelMessageHandler(dependencies: PanelRouterDependencies)
         case "tab.clearSelection":
           await dependencies.clearSelectedTab();
           return { ...snapshot };
+        case "attachment.chunk":
+          if (!snapshot.protocolReady) {
+            throw new Error("Connect the local runtime before attaching files.");
+          }
+          if (!isAttachmentChunk(message.chunk)) {
+            throw new Error("The attached file is outside supported limits.");
+          }
+          if (!dependencies.sendNative("runtime.attachment.chunk", message.chunk)) {
+            throw new Error("The native host is disconnected.");
+          }
+          return { ...snapshot };
         case "task.submit":
           if (!snapshot.protocolReady || !snapshot.session) {
             throw new Error("A runtime session is not available yet.");
@@ -77,6 +89,12 @@ export function createPanelMessageHandler(dependencies: PanelRouterDependencies)
             throw new Error("Choose an expected HTTP(S) page URL and a non-empty heading.");
           }
           if (
+            message.attachments !== undefined &&
+            !isAttachmentIdList(message.attachments)
+          ) {
+            throw new Error("Attach up to 5 files to a task.");
+          }
+          if (
             !dependencies.sendNative("runtime.task.submit", {
               sessionId: snapshot.session.sessionId,
               task: message.task.trim(),
@@ -85,6 +103,9 @@ export function createPanelMessageHandler(dependencies: PanelRouterDependencies)
                 : {}),
               ...(message.verification !== undefined
                 ? { verification: message.verification }
+                : {}),
+              ...(message.attachments !== undefined
+                ? { attachments: message.attachments }
                 : {}),
             })
           ) {

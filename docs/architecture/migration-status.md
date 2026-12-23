@@ -24,14 +24,12 @@ inference stays off. No hosted fallback or live Jev request has been made.
 
 - **Configuration: done** (`option_scan.py`, `product_options.py`). Live with gpt-6-luna on
   Apple India (iPhone, MacBook Pro) and Samsung India: one run each, all three verified.
-- **Attachments and uploads: engine only** (`attachments.py`, `file_upload.py`,
-  `task_context.py`). `execute_managed_task(context=TaskContext(attachments=...))` works in
-  headless Chrome tests. The relay refuses `DOM.setFileInputFiles`; the page receives bytes.
-  Not tried live or through the relay.
-- **Remaining for attachments:** send files from the panel in chunks (new
-  `runtime.attachment.chunk` message, `attachments` IDs on `runtime.task.submit`), keep them
-  in an owner-only folder deleted after the task, and let the composer accept PDFs, images
-  and documents for General.
+- **Attachments and uploads: done** (`engines/attachments.py`, `engines/file_upload.py`,
+  `extension/attachment_store.py`, `extension/src/attachments.ts`). The panel sends files in
+  pieces; the service keeps them owner-only until the task ends. The relay refuses
+  `DOM.setFileInputFiles`; the page receives bytes. Live with gpt-6-luna on a local form:
+  invoice PDF read, form filled, PDF uploaded and a photographed receipt read; 2 of 2 runs
+  verified (23–29 s).
 - **Not started: delayed and repeating checks.** Plan: a model tool plus a bounded service
   scheduler that leases the original tab in the background, a list with Cancel in the panel,
   and a notification on the user's current tab.

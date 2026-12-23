@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import re
 from collections import deque
 from collections.abc import Mapping
 from typing import TypeGuard, cast
 from urllib.parse import urlsplit
+
+from browser_agent.engines.attachments import MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS
 
 PROTOCOL_VERSION = 1
 DEBUGGER_PROTOCOL_VERSION = 1
 MAX_EVENT_ID_LENGTH = 128
 MAX_DEBUGGER_CAPABILITIES = 128
 MAX_TASK_LENGTH = 4_000
+# Base64 of 768 KiB; mirrored in extension/src/attachments.ts.
+MAX_CHUNK_CHARS = 1024 * 1024
 MAX_MESSAGE_SEQUENCE = (1 << 53) - 1
 
 
@@ -110,12 +115,27 @@ def _valid_payload(message_type: str, payload: object) -> bool:
         case "runtime.task.submit":
             task = fields.get("task")
             return (
-                _has_only_keys(fields, {"sessionId", "task", "startUrl", "verification"})
+                _has_only_keys(
+                    fields, {"sessionId", "task", "startUrl", "verification", "attachments"}
+                )
                 and _text(fields.get("sessionId"), maximum=MAX_EVENT_ID_LENGTH)
                 and _text(task, maximum=MAX_TASK_LENGTH)
                 and task.strip() == task
                 and ("startUrl" not in fields or _valid_page_url(fields["startUrl"]))
                 and ("verification" not in fields or _valid_verification(fields["verification"]))
+                and ("attachments" not in fields or _valid_attachment_ids(fields["attachments"]))
+            )
+        case "runtime.attachment.chunk":
+            size, index = fields.get("size"), fields.get("index")
+            return (
+                _has_only_keys(fields, {"attachmentId", "name", "size", "index", "data"})
+                and _is_attachment_id(fields.get("attachmentId"))
+                and _text(fields.get("name"), maximum=160)
+                and _is_int(size)
+                and 0 < size <= MAX_ATTACHMENT_BYTES
+                and _is_int(index)
+                and index >= 0
+                and _text(fields.get("data"), maximum=MAX_CHUNK_CHARS)
             )
         case "runtime.approval.respond":
             decision = fields.get("decision")
@@ -320,6 +340,19 @@ class ExtensionMessageValidator:
         self._sequenced = sequenced
         self._hello_seen = self._hello_seen or message_type == "extension.hello"
         return message
+
+
+def _is_attachment_id(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f-]{36}", value) is not None
+
+
+def _valid_attachment_ids(value: object) -> bool:
+    return (
+        _is_list(value)
+        and 0 < len(value) <= MAX_ATTACHMENTS
+        and all(_is_attachment_id(item) for item in value)
+        and len(set(cast(list[str], value))) == len(value)
+    )
 
 
 def _valid_page_url(value: object) -> bool:

@@ -1,3 +1,4 @@
+import { checkAttachment } from "./attachments";
 import { parseOwnedTabUrl } from "./owned-tabs";
 
 export const MAX_TASK_LENGTH = 4000;
@@ -9,6 +10,8 @@ export type ComposerContext = {
   kind: "tab" | "link" | "file";
   label: string;
   content: string;
+  /** Sent to the runtime as a file instead of being written into the task. */
+  file?: File;
 };
 
 export type TabReference = { id: number; title: string; url: string };
@@ -35,8 +38,9 @@ export const SHORTCUTS = [
 ] as const;
 
 export function composeTask(task: string, context: ComposerContext[]): string {
-  if (context.length === 0) return task.trim();
-  const references = context.map((item) => {
+  const inline = context.filter((item) => !item.file);
+  if (inline.length === 0) return task.trim();
+  const references = inline.map((item) => {
     const heading = item.kind === "file" ? "Reference file" : "Reference link";
     return `${heading}: ${item.label}\n${item.content}`;
   });
@@ -60,7 +64,7 @@ export function linkContext(value: string, label?: string): ComposerContext {
 export async function readTextAttachment(file: File): Promise<ComposerContext> {
   if (!/\.(txt|md|csv|json)$/i.test(file.name)) {
     throw new Error(
-      "Choose a .txt, .md, .csv, or .json file. PDF and images are not supported yet.",
+      "Choose a .txt, .md, .csv, or .json file. PDFs and images need the General engine.",
     );
   }
   if (file.size > MAX_FILE_BYTES) {
@@ -71,6 +75,17 @@ export async function readTextAttachment(file: File): Promise<ComposerContext> {
     throw new Error(`${file.name} must contain readable UTF-8 text.`);
   }
   return { id: crypto.randomUUID(), kind: "file", label: file.name.slice(0, 160), content };
+}
+
+export function fileAttachment(file: File): ComposerContext {
+  checkAttachment(file);
+  return {
+    id: crypto.randomUUID(),
+    kind: "file",
+    label: file.name.slice(0, 160) || "file",
+    content: "",
+    file,
+  };
 }
 
 export async function listReferenceTabs(): Promise<TabReference[]> {

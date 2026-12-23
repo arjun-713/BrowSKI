@@ -63,6 +63,11 @@ input:disabled,
 select:disabled {
     opacity: 0.6;
 }
+/* A field's own explanation needs a small gap below the control. */
+.settings-group select + .footnote,
+.settings-group input + .footnote {
+    margin-top: 8px;
+}
 .setting-heading {
     display: flex;
     align-items: center;

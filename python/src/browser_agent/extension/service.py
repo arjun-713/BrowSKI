@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, cast
 from browser_agent.cli.config import BrowskiConfig, ExecutionEngine, load_config
 from browser_agent.credentials import CredentialStore, SystemCredentialStore
 from browser_agent.extension.agent_relay import AgentRelay, RelayError
+from browser_agent.extension.attachment_store import AttachmentStore, AttachmentTransferError
 from browser_agent.extension.backend import (
     Attachment,
     ExtensionBackendError,
@@ -168,6 +169,7 @@ class ExtensionBridgeService:
         self._diagnostic_task: asyncio.Task[DiagnosticResponse] | None = None
         self._diagnostic_request_ids: set[str] = set()
         self._agent_relay = AgentRelay(self._notify_extension)
+        self._attachments = AttachmentStore(self.socket_path.with_suffix(".attachments"))
         self._result_extras: dict[str, object] = {}
 
     @property
@@ -220,6 +222,7 @@ class ExtensionBridgeService:
             self._acquire_lock()
             self._remove_stale_socket()
             self._remove_stale_token()
+            self._attachments.clear()
             self._token = secrets.token_urlsafe(32)
             self._write_token(self._token)
             self._backend = ExtensionCdpBackend(self.backend_socket_path, self._token)
@@ -293,6 +296,8 @@ class ExtensionBridgeService:
                 )
             await server.wait_closed()
         try:
+            if self._lock_fd is not None:
+                self._attachments.clear()
             self._unlink_owned_socket()
             self._unlink_owned_token()
         finally:
@@ -484,6 +489,7 @@ class ExtensionBridgeService:
                 attach_task.cancel()
                 await asyncio.gather(attach_task, return_exceptions=True)
             await self._cancel_task()
+            self._attachments.clear()
             browser_session, self._browser_session = self._browser_session, None
             if browser_session is not None:
                 await cast(Any, browser_session).close()
@@ -560,6 +566,8 @@ class ExtensionBridgeService:
                     self._runtime_session = None
                     await self._cancel_task()
                 await self._send_runtime_snapshot(writer)
+        elif message_type == "runtime.attachment.chunk":
+            self._attachments.add_chunk(cast(dict[str, object], message["payload"]))
         elif message_type == "runtime.task.submit":
             payload = cast(dict[str, object], message["payload"])
             if self._diagnostic_task is not None and not self._diagnostic_task.done():
@@ -919,11 +927,13 @@ class ExtensionBridgeService:
             execute_managed_task,
             preflight_general,
         )
+        from browser_agent.engines.task_context import TaskContext
         from browser_agent.extension.engine_tasks import result_extras, result_summary
 
         control = self._engine_control
         if self._runtime_session is None or control is None:
             return
+        attachment_ids = cast(list[str], payload.get("attachments") or [])
         try:
             verification = payload.get("verification")
             criteria = (
@@ -933,6 +943,7 @@ class ExtensionBridgeService:
             )
             start_url = cast(str | None, payload.get("startUrl"))
             session_id = cast(str, self._runtime_session["sessionId"])
+            context = TaskContext(attachments=self._attachments.files(attachment_ids))
 
             async def run(cdp_url: str | None = None) -> EngineResult:
                 return await execute_managed_task(
@@ -946,6 +957,7 @@ class ExtensionBridgeService:
                     run_id=run_id,
                     session_id=session_id,
                     cdp_url=cdp_url,
+                    context=context,
                 )
 
             if config.agent.engine is ExecutionEngine.GENERAL:
@@ -963,13 +975,14 @@ class ExtensionBridgeService:
             )
         except asyncio.CancelledError:
             raise
-        except (EngineConfigurationError, RelayError) as error:
+        except (EngineConfigurationError, RelayError, AttachmentTransferError) as error:
             await self._finish_task(
                 writer, success=False, task_status="blocked", summary=str(error)
             )
         except Exception as error:
             await self._report_task_failure(writer, error)
         finally:
+            self._attachments.discard(attachment_ids)
             if self._engine_control is control:
                 self._engine_control = None
 

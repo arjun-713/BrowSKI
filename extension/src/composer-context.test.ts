@@ -54,7 +54,7 @@ describe("task reference context", () => {
       content: "Reference details",
     });
     await expect(readTextAttachment(new File(["binary"], "brief.pdf"))).rejects.toThrow(
-      "not supported",
+      "need the General engine",
     );
     await expect(
       readTextAttachment(new File(["x".repeat(MAX_FILE_BYTES + 1)], "large.txt")),
