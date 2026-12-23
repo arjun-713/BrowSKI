@@ -9,6 +9,7 @@ from typing import Protocol, cast
 
 _SERVICE_NAME = "browski"
 _OPENAI_ACCOUNT = "openai-api-key"
+_LOCAL_ENV_NAMES = ("OPENAI_API_KEY", "BROWSKI_OPENAI_API_KEY")
 _MAX_API_KEY_LENGTH = 4_096
 
 
@@ -102,16 +103,14 @@ def configured_openai_api_key() -> str | None:
         return None
 
 
-def load_local_env_credentials(path: Path) -> None:
-    """Explicit launcher support for the user's owner-only local .env file.
+def read_local_env_credentials(path: Path) -> dict[str, str]:
+    """Read only the two supported variables from the user's owner-only .env file.
 
-    Read only the two supported credential variables. Existing environment
-    credentials take precedence. Never evaluate shell syntax or expand values.
-    This does not create a plaintext fallback for the OS credential store.
+    Never evaluate shell syntax or expand values.
     """
-    names = ("OPENAI_API_KEY", "BROWSKI_OPENAI_API_KEY")
-    if any(os.environ.get(name) for name in names) or not path.exists():
-        return
+    if not path.exists():
+        return {}
+    found: dict[str, str] = {}
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(descriptor, "r", encoding="utf-8") as file:
         info = os.fstat(file.fileno())
@@ -124,11 +123,22 @@ def load_local_env_credentials(path: Path) -> None:
             raise CredentialStoreError("local .env must be an owner-only bounded regular file")
         for line in file:
             name, separator, value = line.strip().partition("=")
-            if not separator or name not in names:
+            if not separator or name not in _LOCAL_ENV_NAMES:
                 continue
             value = value.strip()
             if len(value) >= 2 and value[0] in {"'", '"'} and value[-1] == value[0]:
                 value = value[1:-1]
             if not value or len(value) > _MAX_API_KEY_LENGTH or any(c.isspace() for c in value):
                 raise CredentialStoreError("local credential is outside supported limits")
-            os.environ[name] = value
+            found[name] = value
+    return found
+
+
+def load_local_env_credentials(path: Path) -> None:
+    """Explicit launcher support for .env; existing environment credentials win.
+
+    This does not create a plaintext fallback for the OS credential store.
+    """
+    if any(os.environ.get(name) for name in _LOCAL_ENV_NAMES):
+        return
+    os.environ.update(read_local_env_credentials(path))

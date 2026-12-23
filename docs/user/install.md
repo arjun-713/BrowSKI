@@ -1,19 +1,23 @@
-# Install BROWSKI locally on Linux
+# Install BROWSKI locally on Linux or macOS
 
 The source installer builds a checkout-local BROWSKI environment and the
-unpacked MV3 extension. It supports Linux x86_64, the platform currently
-exercised by the project. It does not install packages globally, register a
-Native Messaging host, write browser settings, or create or edit API keys.
+unpacked MV3 extension. It supports Linux x86_64, the platform regularly
+exercised by the project, and macOS on Apple silicon, which CI does not cover.
+On macOS the Legacy engine does not yet replace existing text or select native
+dropdown options reliably; use General or Fast there.
+
+The installer does not install packages globally, register a Native Messaging host, write browser settings, or create or edit API keys.
 
 ## Requirements
 
-- Linux x86_64
-- Python 3.12 or newer and `uv`
+- Linux x86_64 or macOS arm64
+- `uv`, which supplies the pinned Python 3.12 when the system has none
 - Rust stable toolchain (`rustc` and `cargo`)
 - Node.js 22 or newer and `npm`
 - Google Chrome or Chromium
 
-Set `CHROME_PATH` if the browser binary is not on `PATH`:
+Chrome is found on `PATH` or in `/Applications` on macOS. Otherwise set
+`CHROME_PATH`:
 
 ```sh
 export CHROME_PATH=/absolute/path/to/chrome
@@ -107,8 +111,10 @@ browser reads user-level Native Messaging manifests from the
 `NativeMessagingHosts` directory inside that profile. For a default Chrome
 profile on Linux, the corresponding directory is usually
 `$HOME/.config/google-chrome/NativeMessagingHosts`; for Chromium it is usually
-`$HOME/.config/chromium/NativeMessagingHosts`. Use `--browser chromium` for
-Chromium. Do not point `--manifest-directory` at an arbitrary folder: the
+`$HOME/.config/chromium/NativeMessagingHosts`. On macOS, omit
+`--manifest-directory` for the default profile; the installer uses
+`~/Library/Application Support/Google/Chrome/NativeMessagingHosts`. Use
+`--browser chromium` for Chromium. Do not point `--manifest-directory` at an arbitrary folder: the
 browser must search that directory for the manifest.
 
 The installer validates the exact extension ID and atomically writes the

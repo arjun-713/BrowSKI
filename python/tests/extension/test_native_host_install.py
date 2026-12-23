@@ -85,3 +85,23 @@ def test_install_rejects_directory_writable_by_other_users(tmp_path: Path) -> No
             host_executable=host_executable,
             manifest_directory=manifest_directory,
         )
+
+
+@pytest.mark.parametrize(
+    ("browser", "expected"),
+    [("chrome", "Google/Chrome"), ("chromium", "Chromium")],
+)
+def test_macos_uses_browser_application_support_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, browser: str, expected: str
+) -> None:
+    monkeypatch.setattr("browser_agent.extension.install.sys.platform", "darwin")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host_executable = tmp_path / "host"
+    host_executable.write_text("host", encoding="utf-8")
+
+    _, manifest = install_native_host(
+        extension_id="a" * 32, browser=browser, host_executable=host_executable
+    )
+
+    support = tmp_path / "Library" / "Application Support"
+    assert manifest == support / expected / "NativeMessagingHosts" / "com.browski.runtime.json"

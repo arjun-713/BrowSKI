@@ -131,11 +131,10 @@ async fn wait_for_browser_event(
 /// Count OS processes whose command line contains `pattern`.
 fn count_processes(pattern: &str) -> usize {
     std::process::Command::new("pgrep")
-        .args(["-c", "-f", pattern])
+        // One PID per line; BSD pgrep on macOS has no `-c`.
+        .args(["-f", pattern])
         .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| s.trim().parse().ok())
+        .map(|o| o.stdout.iter().filter(|byte| **byte == b'\n').count())
         .unwrap_or(0)
 }
 

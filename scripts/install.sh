@@ -7,7 +7,7 @@ usage() {
   cat <<'USAGE'
 Usage: scripts/install.sh [--help | --preflight]
 
-Build BROWSKI's local Linux development environment and both MV3 extension
+Build BROWSKI's local Linux or macOS development environment and both MV3 extension
 outputs. Tooling and dependencies stay in the checkout's Python virtual
 environment, Cargo target directory, and extension/node_modules directory.
 No global package or browser configuration is changed.
@@ -30,21 +30,17 @@ check_command() {
 }
 
 preflight() {
-  [[ "$(uname -s)" == "Linux" ]] \
-    || fail "supported platform: Linux x86_64; detected $(uname -s)"
-
-  case "$(uname -m)" in
-    x86_64 | amd64) ;;
-    *) fail "supported architecture: x86_64; detected $(uname -m)" ;;
+  local platform
+  platform="$(uname -s) $(uname -m)"
+  case "$platform" in
+    "Linux x86_64" | "Linux amd64" | "Darwin arm64") ;;
+    *) fail "supported platforms: Linux x86_64, macOS arm64; detected $platform" ;;
   esac
 
   local required_command
-  for required_command in python3 uv cargo rustc node npm; do
+  for required_command in uv cargo rustc node npm; do
     check_command "$required_command"
   done
-
-  python3 -c 'import sys; raise SystemExit(sys.version_info < (3, 12))' \
-    || fail "Python 3.12 or newer is required"
 
   local node_major
   node_major="$(node -p 'Number(process.versions.node.split(".")[0])')"
@@ -59,12 +55,13 @@ preflight() {
   elif ! command -v google-chrome-stable >/dev/null 2>&1 \
     && ! command -v google-chrome >/dev/null 2>&1 \
     && ! command -v chromium >/dev/null 2>&1 \
-    && ! command -v chromium-browser >/dev/null 2>&1; then
+    && ! command -v chromium-browser >/dev/null 2>&1 \
+    && [[ ! -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]]; then
     fail "Google Chrome or Chromium is required; set CHROME_PATH to its binary"
   fi
 
-  printf 'Preflight passed for Linux x86_64.\n'
-  printf 'Python: %s\n' "$(python3 --version)"
+  printf 'Preflight passed for %s.\n' "$platform"
+  printf 'Python: 3.12 (managed by uv)\n'
   printf 'uv: %s\n' "$(uv --version)"
   printf 'Rust: %s\n' "$(rustc --version)"
   printf 'Node: %s\n' "$(node --version)"

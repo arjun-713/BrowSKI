@@ -6,6 +6,7 @@ import hashlib
 import multiprocessing
 import os
 import resource
+import sys
 import time
 from multiprocessing.connection import Connection
 from multiprocessing.process import BaseProcess
@@ -14,6 +15,9 @@ from typing import Any, cast
 
 LAYA_REVISION = "645cf366a2ae35f1086e8c20eff48f909bb49206"
 LAYA_CODE_SHA256 = "d084f8720ee4a738efc3cee6e0cef78ab983af8cf17939957af2c2265fdd99d1"
+
+# getrusage reports peak memory in bytes on macOS and in KiB on Linux.
+_RSS_UNITS_PER_MIB = 1024 * 1024 if sys.platform == "darwin" else 1024
 
 
 def validate_checkpoint(path: Path) -> None:
@@ -60,7 +64,8 @@ def inference_worker(connection: Connection, path: str, threads: int) -> None:
                     {
                         "response": response,
                         "latency_ms": (time.perf_counter() - started) * 1000,
-                        "peak_rss_mib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
+                        "peak_rss_mib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+                        / _RSS_UNITS_PER_MIB,
                     }
                 )
             except Exception as exc:

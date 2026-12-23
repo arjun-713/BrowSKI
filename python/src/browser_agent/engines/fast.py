@@ -8,7 +8,11 @@ from collections.abc import Awaitable, Callable
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from browser_agent.engines.browser_use_runtime import is_http_url, page_evidence
+from browser_agent.engines.browser_use_runtime import (
+    default_chrome_path,
+    is_http_url,
+    page_evidence,
+)
 from browser_agent.engines.contracts import (
     CompletionCriteria,
     EngineEvent,
@@ -33,7 +37,7 @@ CONTROL_SETTLE_SECONDS = 0.25
 
 class FastConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    chrome_path: str = "/usr/bin/google-chrome"
+    chrome_path: str = Field(default_factory=default_chrome_path)
     headless: bool = True
     detailed_trace: bool = False
     max_steps: int = Field(default=12, ge=1, le=100)

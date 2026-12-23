@@ -36,9 +36,7 @@ from browser_agent.task_literals import (
 
 
 class FastBrowser(ManagedBrowser):
-    def __init__(
-        self, *, chrome_path: str = "/usr/bin/google-chrome", headless: bool = True
-    ) -> None:
+    def __init__(self, *, chrome_path: str | None = None, headless: bool = True) -> None:
         super().__init__(chrome_path=chrome_path, headless=headless)
         self._targets: dict[str, Any] = {}
         self._input_values: dict[str, str] = {}

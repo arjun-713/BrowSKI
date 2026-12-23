@@ -1,4 +1,4 @@
-"""Install the Linux Chrome Native Messaging host manifest and launcher."""
+"""Install the Linux or macOS Chrome Native Messaging host manifest and launcher."""
 
 from __future__ import annotations
 
@@ -18,6 +18,10 @@ _EXTENSION_ID = re.compile(r"^[a-p]{32}$")
 
 
 def _manifest_directory(browser: str) -> Path:
+    if sys.platform == "darwin":
+        support = Path.home() / "Library" / "Application Support"
+        vendor = support / "Google" / "Chrome" if browser == "chrome" else support / "Chromium"
+        return vendor / "NativeMessagingHosts"
     config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     if browser == "chrome":
         return config_home / "google-chrome" / "NativeMessagingHosts"
@@ -57,8 +61,8 @@ def install_native_host(
     manifest_directory: Path | None = None,
 ) -> tuple[Path, Path]:
     """Write a user-scoped launcher and Chrome Native Messaging manifest."""
-    if sys.platform != "linux":
-        raise ValueError("the Native Messaging installer currently supports Linux only")
+    if sys.platform not in {"linux", "darwin"}:
+        raise ValueError("the Native Messaging installer supports Linux and macOS only")
     if not _EXTENSION_ID.fullmatch(extension_id):
         raise ValueError("extension ID must be 32 lowercase characters from a through p")
     if browser not in {"chrome", "chromium"}:

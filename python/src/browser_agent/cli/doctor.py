@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import shutil
 import sqlite3
 import stat
 import sys
@@ -59,18 +58,14 @@ def _check_rust_binding() -> DoctorCheck:
     return DoctorCheck("Rust binding", CheckStatus.PASS, "browser_agent._core imports")
 
 
-def _find_chromium() -> str | None:
-    for name in ("chromium", "chromium-browser", "google-chrome", "chrome"):
-        executable = shutil.which(name)
-        if executable:
-            return executable
-    return None
-
-
 def _check_chromium() -> DoctorCheck:
-    executable = _find_chromium()
+    from browser_agent.engines.browser_use_runtime import find_chrome
+
+    executable = find_chrome()
     if executable is None:
-        return DoctorCheck("Chromium", CheckStatus.FAIL, "not found on PATH")
+        return DoctorCheck(
+            "Chromium", CheckStatus.FAIL, "not found; install Chrome or set CHROME_PATH"
+        )
     return DoctorCheck("Chromium", CheckStatus.PASS, executable)
 
 
@@ -94,14 +89,27 @@ def _check_openai_key(config: BrowskiConfig) -> DoctorCheck:
     )
     if not needs_openai or not config.agent.allow_paid_api:
         return DoctorCheck("OpenAI key", CheckStatus.INFO, "not needed by configured reasoning")
-    from browser_agent.credentials import configured_openai_api_key
+    from browser_agent.credentials import (
+        CredentialStoreError,
+        configured_openai_api_key,
+        read_local_env_credentials,
+    )
 
     if configured_openai_api_key() is not None:
         return DoctorCheck("OpenAI key", CheckStatus.PASS, "present; value is not displayed")
+    # `browski serve` loads this file; doctor only looks, without exporting the key.
+    try:
+        in_local_env = bool(read_local_env_credentials(Path.cwd() / ".env"))
+    except (CredentialStoreError, OSError) as exc:
+        return DoctorCheck("OpenAI key", CheckStatus.WARN, f".env ignored: {exc}")
+    if in_local_env:
+        return DoctorCheck(
+            "OpenAI key", CheckStatus.PASS, "present in .env; value is not displayed"
+        )
     return DoctorCheck(
         "OpenAI key",
         CheckStatus.WARN,
-        "not found in the system keyring or environment",
+        "not found in the system keyring, environment or .env",
     )
 
 

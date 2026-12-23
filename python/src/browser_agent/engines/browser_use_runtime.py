@@ -3,13 +3,35 @@
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
 from browser_agent.engines.contracts import PageEvidence
 
 if TYPE_CHECKING:
     from browser_use.browser.session import BrowserSession
+
+
+_CHROME_COMMANDS = ("google-chrome-stable", "google-chrome", "chromium", "chromium-browser")
+_MACOS_CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+
+
+def find_chrome() -> str | None:
+    """Locate Chrome: explicit CHROME_PATH, then PATH, then the macOS application."""
+    configured = os.environ.get("CHROME_PATH")
+    if configured and os.access(configured, os.X_OK):
+        return configured
+    for name in _CHROME_COMMANDS:
+        if executable := shutil.which(name):
+            return executable
+    return str(_MACOS_CHROME) if os.access(_MACOS_CHROME, os.X_OK) else None
+
+
+def default_chrome_path() -> str:
+    """Discovered browser, or the conventional Linux path for a clear launch error."""
+    return find_chrome() or "/usr/bin/google-chrome"
 
 
 def is_http_url(value: object) -> bool:
@@ -64,11 +86,11 @@ class ManagedBrowser:
     def __init__(
         self,
         *,
-        chrome_path: str = "/usr/bin/google-chrome",
+        chrome_path: str | None = None,
         headless: bool = True,
         highlight_elements: bool = True,
     ) -> None:
-        self.chrome_path = chrome_path
+        self.chrome_path = chrome_path or default_chrome_path()
         self.headless = headless
         self.highlight_elements = highlight_elements
         self.workspace = tempfile.TemporaryDirectory(prefix="browski-engine-")
