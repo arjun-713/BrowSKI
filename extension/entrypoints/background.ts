@@ -1,3 +1,5 @@
+import { addReceipts, loadReceipts, saveReceipts } from "../src/receipts";
+import { CheckAlerts } from "../src/check-alerts";
 import { AgentRelay, type RelaySocket } from "../src/agent-relay";
 import { allowedOrigin, getTabOrigin } from "../src/browser-origin";
 import { DebuggerProxy } from "../src/debugger-proxy";
@@ -67,6 +69,13 @@ const nativeHost = new NativeHostController({
   },
   handleDetachRequest: handleHostDetachRequest,
   handleRelayMessage: (message) => agentRelay.handleHostMessage(message),
+  onChecksChanged: (checks) => void checkAlerts.plan(checks),
+  notifyCheck: (notice, tabId) => void checkAlerts.notify(notice, tabId),
+});
+
+const checkAlerts = new CheckAlerts({
+  connect: () => nativeHost.connectHost(),
+  connected: () => ["connected", "connecting"].includes(snapshot.host),
 });
 
 const agentRelay = new AgentRelay({
@@ -78,6 +87,19 @@ const agentRelay = new AgentRelay({
     return window.tabs?.find((tab) => tab.active);
   },
   createTab: (properties) => chrome.tabs.create(properties),
+  existingTab: async (tabId) => {
+    const tab = await chrome.tabs.get(tabId);
+    if (tab.discarded) await chrome.tabs.reload(tabId);
+    return tab;
+  },
+  openBackgroundTab: async (url) => {
+    const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
+    if (windows.length > 0) return chrome.tabs.create({ url, active: false });
+    const window = await chrome.windows.create({ url, focused: false });
+    const tab = window?.tabs?.[0];
+    if (!tab) throw new Error("Chrome did not open a window for this check.");
+    return tab;
+  },
   removeTab: (tabId) => chrome.tabs.remove(tabId),
   activateTab: async (tabId) => {
     await chrome.tabs.update(tabId, { active: true });
@@ -132,7 +154,9 @@ let seenResult: string | undefined;
 function updateToolbarBadge(): void {
   const result = snapshot.lastResult?.finishedAt;
   if (panelPorts.size > 0) seenResult = result;
-  const badge = toolbarBadge(snapshot, result !== seenResult);
+  // “Tell me when …” checks that only found nothing new stay quiet here too.
+  const quiet = snapshot.lastResult?.check?.announce === false;
+  const badge = toolbarBadge(snapshot, result !== seenResult && !quiet);
   if (badge.text === badgeText) return;
   badgeText = badge.text;
   void chrome.action.setBadgeBackgroundColor({ color: "#ff7a1a" });
@@ -140,8 +164,21 @@ function updateToolbarBadge(): void {
   void chrome.action.setTitle({ title: badge.title });
 }
 
+let keptCheckResult: string | undefined;
+
+/** The panel keeps history while it is open; a check can finish without it. */
+async function keepCheckResult(): Promise<void> {
+  const result = snapshot.lastResult;
+  if (!result?.check || panelPorts.size > 0 || result.finishedAt === keptCheckResult)
+    return;
+  keptCheckResult = result.finishedAt;
+  const receipt = { result, task: result.check.label };
+  await saveReceipts(addReceipts(await loadReceipts(), [receipt]));
+}
+
 function publishSnapshot(): void {
   sendToPanel();
+  void keepCheckResult();
   updateToolbarBadge();
   publishActivity(snapshot, ownedTabs.snapshot(), agentRelay.leasedTabs());
 }
@@ -305,6 +342,7 @@ function stopFromPage(tabId: number): void {
 }
 
 export default defineBackground(() => {
+  checkAlerts.register();
   chrome.runtime.onMessage.addListener((message, sender) => {
     if (
       message?.type === "activity.stop" &&

@@ -1,4 +1,6 @@
 import { ACTIVITY_CHANNEL, type ActivityState } from "../../src/page-activity";
+import { CHECK_NOTICE_CHANNEL, isCheckNotice } from "../../src/planned-checks";
+import { createCheckSlip } from "./check-slip";
 import "./style.css";
 
 const PILL_TEXT: Record<Exclude<ActivityState, "idle">, string> = {
@@ -182,6 +184,32 @@ export default defineContentScript({
       void chrome.runtime.sendMessage({ type: "activity.stop" }).catch(() => undefined);
     });
 
+    const slip = createCheckSlip({
+      onDetails: () => void send("check.details"),
+      onShowPage: () => void send("check.page"),
+    });
+
+    function send(type: string): Promise<unknown> {
+      return chrome.runtime.sendMessage({ type }).catch(() => undefined);
+    }
+
+    function onNotice(
+      message: { type?: unknown; notice?: unknown; canShowPage?: unknown } | undefined,
+      sender: chrome.runtime.MessageSender,
+      respond: (shown: boolean) => void,
+    ): void {
+      if (
+        sender.id !== chrome.runtime.id ||
+        message?.type !== CHECK_NOTICE_CHANNEL ||
+        !isCheckNotice(message.notice)
+      ) {
+        return;
+      }
+      slip.show(message.notice, message.canShowPage === true);
+      respond(true);
+    }
+    chrome.runtime.onMessage.addListener(onNotice);
+
     function show(active: boolean, state: ActivityState): void {
       if (active) {
         overlay.render(state);
@@ -229,6 +257,8 @@ export default defineContentScript({
       .catch(() => show(false, "idle"));
     ctx.onInvalidated(() => {
       chrome.runtime.onMessage.removeListener(onMessage);
+      chrome.runtime.onMessage.removeListener(onNotice);
+      slip.close();
       overlay.host.remove();
     });
   },

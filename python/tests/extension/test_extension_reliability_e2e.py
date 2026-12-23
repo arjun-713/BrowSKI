@@ -16,6 +16,7 @@ from browser_agent.cli.config import BrowskiConfig
 from browser_agent.extension.service import ExtensionBridgeService
 from browser_agent.reasoning import ReasoningProvider
 from browser_agent.session import BrowserSession
+from extension.panel_controls import open_settings
 from extension.scripted_reasoner import ScriptedReasoner
 from extension.test_browser_e2e import AttachedHarness
 
@@ -203,13 +204,8 @@ async def test_mode_c_runtime_restart_requires_fresh_attachment_without_replay(
     )
     try:
         await replacement.start()
-        await expect(
-            harness.panel.get_by_role("button", name="Connect runtime host")
-        ).to_be_visible(timeout=15_000)
-        await harness.panel.get_by_role("button", name="Connect runtime host").click()
-        await expect(harness.panel.get_by_role("button", name="Disconnect host")).to_be_visible(
-            timeout=15_000
-        )
+        await harness.panel.get_by_role("button", name="Retry connection").click(timeout=15_000)
+        await open_settings(harness.panel, advanced=True)
         await harness.panel.get_by_role("button", name="Capture active tab").click()
         await expect(harness.panel.get_by_role("button", name="Confirm and attach")).to_be_visible()
         await harness.panel.get_by_role("button", name="Confirm and attach").click()

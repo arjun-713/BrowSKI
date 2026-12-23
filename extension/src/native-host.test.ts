@@ -21,6 +21,8 @@ function controllerHarness() {
     selectedTab: null,
     attachment: null,
   };
+  const notifyCheck = vi.fn();
+  const onChecksChanged = vi.fn();
   const controller = new NativeHostController({
     snapshot,
     publishSnapshot: vi.fn(),
@@ -29,6 +31,8 @@ function controllerHarness() {
     handleDebuggerCommand: vi.fn(),
     handleDetachRequest: vi.fn(),
     handleRelayMessage: vi.fn(),
+    onChecksChanged,
+    notifyCheck,
   });
   vi.stubGlobal("chrome", {
     runtime: {
@@ -86,7 +90,16 @@ function controllerHarness() {
     });
   }
 
-  return { snapshot, controller, send, startRun, event, disconnectPort };
+  return {
+    snapshot,
+    controller,
+    send,
+    startRun,
+    event,
+    disconnectPort,
+    notifyCheck,
+    onChecksChanged,
+  };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -270,5 +283,76 @@ describe("native connection ownership", () => {
     expect(harness.snapshot.session?.runId).toBe("current-run");
     expect(harness.snapshot.events.map((event) => event.type)).toEqual(["RunStarted"]);
     harness.controller.disconnectHost();
+  });
+});
+
+describe("planned checks", () => {
+  const planned = {
+    checkId: "check-1",
+    label: "Read the timer",
+    dueAt: "2026-10-16T01:10:00+00:00",
+    number: 1,
+    total: 1,
+    state: "planned",
+  };
+  const outcome = {
+    checkId: "check-1",
+    label: "Read the timer",
+    number: 1,
+    total: 1,
+    last: true,
+    announce: true,
+    lateMinutes: 0,
+    tabId: 12,
+  };
+
+  it("keeps the list current and announces the result of a check only", () => {
+    const harness = controllerHarness();
+    harness.send("runtime.checks.updated", { checks: [planned] });
+    expect(harness.snapshot.checks).toEqual([planned]);
+    expect(harness.onChecksChanged).toHaveBeenLastCalledWith([planned]);
+
+    const finish = (runId: string, check?: typeof outcome) => {
+      harness.startRun(runId);
+      harness.send("runtime.task.result", {
+        sessionId: "session-1",
+        runId,
+        outcome: "verified_success",
+        summary: "Done",
+        answer: "The timer shows 03:12.",
+        finishedAt: timestamp,
+        ...(check ? { check } : {}),
+      });
+    };
+    finish("own-task");
+    expect(harness.notifyCheck).not.toHaveBeenCalled();
+    finish("quiet-check", { ...outcome, announce: false });
+    expect(harness.notifyCheck).not.toHaveBeenCalled();
+    finish("check", outcome);
+    expect(harness.notifyCheck).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ title: "Check finished", text: "The timer shows 03:12." }),
+      12,
+    );
+  });
+
+  it("asks for attention when a running check needs approval", () => {
+    const harness = controllerHarness();
+    harness.startRun("check");
+    const approval = {
+      approvalId: "a",
+      sessionId: "session-1",
+      title: "Approval",
+      summary: "Click",
+      risk: "high",
+      details: { action: "Click “Claim”" },
+    };
+    harness.send("runtime.approval.required", { approval });
+    expect(harness.notifyCheck).not.toHaveBeenCalled();
+    harness.send("runtime.checks.updated", { checks: [{ ...planned, state: "running" }] });
+    harness.send("runtime.approval.required", { approval });
+    expect(harness.notifyCheck).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ kind: "approval", text: "Click “Claim”?" }),
+      undefined,
+    );
   });
 });

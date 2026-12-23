@@ -1,3 +1,4 @@
+import { isCheckOutcome, isPlannedChecks, type PlannedCheck } from "./planned-checks";
 import { isMechanicalEvaluation, isMechanicalFunctionCall } from "./mechanical-scripts";
 
 export const PROTOCOL_VERSION = 1 as const;
@@ -406,8 +407,10 @@ export type NativeHostMessage =
         session: RuntimeSession | null;
         events: TimelineEvent[];
         pendingApproval: PendingApproval | null;
+        checks?: PlannedCheck[];
       }
     >
+  | EventEnvelope<"runtime.checks.updated", { checks: PlannedCheck[] }>
   | EventEnvelope<"runtime.status", { session: RuntimeSession }>
   | EventEnvelope<"runtime.timeline", { event: TimelineEvent }>
   | EventEnvelope<"runtime.approval.required", { approval: PendingApproval }>
@@ -531,6 +534,17 @@ export type TaskResult = {
     localDecisions?: number;
     tokens?: number;
   };
+  /** Present when this task was a check planned earlier. */
+  check?: {
+    checkId: string;
+    label: string;
+    number: number;
+    total: number;
+    last: boolean;
+    announce: boolean;
+    lateMinutes: number;
+    tabId?: number;
+  };
 };
 
 export type ExtensionSnapshot = {
@@ -541,6 +555,7 @@ export type ExtensionSnapshot = {
   events: TimelineEvent[];
   pendingApproval: PendingApproval | null;
   lastResult?: TaskResult;
+  checks?: PlannedCheck[];
   openAiKeyConfigured: boolean;
   settingsError: string | null;
   runtimeSettings: RuntimeSettingsSnapshot | null;
@@ -898,6 +913,7 @@ const acceptedMessageTypes = new Set([
   "runtime.credentials.status",
   "runtime.settings.status",
   "runtime.task.result",
+  "runtime.checks.updated",
   "debugger.command",
   "debugger.detach",
 ]);
@@ -926,8 +942,12 @@ export function isNativeHostMessage(value: unknown): value is NativeHostMessage 
       isPlainRecord(payload) &&
       (payload.session === null || isRuntimeSession(payload.session)) &&
       Array.isArray(payload.events) &&
-      payload.events.every(isTimelineEvent)
+      payload.events.every(isTimelineEvent) &&
+      (payload.checks === undefined || isPlannedChecks(payload.checks))
     );
+  }
+  if (value.type === "runtime.checks.updated") {
+    return isPlainRecord(value.payload) && isPlannedChecks(value.payload.checks);
   }
   if (value.type === "runtime.task.result") {
     const payload = value.payload;
@@ -965,6 +985,7 @@ export function isNativeHostMessage(value: unknown): value is NativeHostMessage 
           [payload.stats.localDecisions, payload.stats.tokens].every(
             (value) => value === undefined || isCount(value),
           ))) &&
+      (payload.check === undefined || isCheckOutcome(payload.check)) &&
       (payload.failure === undefined ||
         (payload.outcome === "failed" && isSafeFailureMetadata(payload.failure)))
     );

@@ -36,11 +36,13 @@ control surface for the local BROWSKI runtime.
 - A completion claim alone does not establish success. Results show the runtime's
   independent verdict and reason, answer and bounded counters. Older runtimes
   fall back to their summary and verified outcome status.
-- The composer preserves slash shortcuts, selected tab/link references and
-  TXT/Markdown/CSV/JSON text files. Five references and the total 4,000-character
-  task limit remain. Mentions share title/URL context; they do not expose the
-  contents of arbitrary tabs. PDF/image interpretation and website file uploads
-  are outside this UI capability.
+- The composer preserves slash shortcuts, selected tab/link references and small text files
+  within the 4,000-character task limit. Mentions share title/URL context; they do not expose
+  the contents of arbitrary tabs. General also takes up to five attached files (PDF, image,
+  Word, text); uploading one to a website always needs approval.
+- Planned checks are listed under Later with time, countdown and Cancel. A finished check
+  reports on the page the user is looking at and never takes focus. It says plainly when it
+  is not verified or ran late. “Tell me when …” stays quiet until there is news.
 - Public step goals are visible and expandable; hidden reasoning is never shown.
 - Up to twelve recent result receipts stay in Chrome's in-memory session storage: they
   survive closing the panel, not closing Chrome. Drafts stay in panel memory. Run again

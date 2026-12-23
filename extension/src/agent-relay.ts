@@ -41,8 +41,14 @@ const REFUSED_METHODS = new Set([
   "Target.setRemoteLocations",
 ]);
 
+/** Where a planned check works, instead of taking over the user's current tab. */
+export type BackgroundPage = { url: string; tabId?: number };
+
 export type RelayHostMessage =
-  | { type: "relay.open"; payload: { leaseId: string; url: string } }
+  | {
+      type: "relay.open";
+      payload: { leaseId: string; url: string; background?: BackgroundPage };
+    }
   | { type: "relay.close"; payload: { leaseId: string } };
 
 export type RelaySocket = {
@@ -66,6 +72,9 @@ export type RelayTab = {
 export type AgentRelayDependencies = {
   activeTab: () => Promise<RelayTab | undefined>;
   createTab: (properties: chrome.tabs.CreateProperties) => Promise<RelayTab>;
+  /** The tab when it still exists, loaded again if Chrome had unloaded it. */
+  existingTab: (tabId: number) => Promise<RelayTab | undefined>;
+  openBackgroundTab: (url: string) => Promise<RelayTab>;
   removeTab: (tabId: number) => Promise<void>;
   activateTab: (tabId: number) => Promise<void>;
   attach: (tabId: number) => Promise<void>;
@@ -84,7 +93,10 @@ type Lease = {
   leaseId: string;
   socket: RelaySocket;
   windowId?: number;
+  background?: BackgroundPage;
   tabs: Set<number>;
+  /** Tabs the agent itself opened, as opposed to the starting tab and page popups. */
+  opened: Set<number>;
   keepalive: ReturnType<typeof setInterval>;
 };
 
@@ -102,7 +114,17 @@ export function isRelayHostMessage(value: unknown): value is RelayHostMessage {
   return (
     value.type === "relay.open" &&
     typeof value.payload.url === "string" &&
-    RELAY_URL.test(value.payload.url)
+    RELAY_URL.test(value.payload.url) &&
+    (value.payload.background === undefined || isBackgroundPage(value.payload.background))
+  );
+}
+
+function isBackgroundPage(value: unknown): value is BackgroundPage {
+  return (
+    isPlainRecord(value) &&
+    typeof value.url === "string" &&
+    isDebuggableUrl(value.url) &&
+    (value.tabId === undefined || Number.isSafeInteger(value.tabId))
   );
 }
 
@@ -147,19 +169,26 @@ export class AgentRelay {
 
   handleHostMessage(message: RelayHostMessage): void {
     if (message.type === "relay.open") {
-      void this.open(message.payload.leaseId, message.payload.url);
+      const { leaseId, url, background } = message.payload;
+      void this.open(leaseId, url, background);
     } else if (this.lease?.leaseId === message.payload.leaseId) {
       void this.end();
     }
   }
 
-  private async open(leaseId: string, url: string): Promise<void> {
+  private async open(
+    leaseId: string,
+    url: string,
+    background?: BackgroundPage,
+  ): Promise<void> {
     if (this.lease) await this.end();
     const socket = this.dependencies.openSocket(url);
     const lease: Lease = {
       leaseId,
       socket,
+      background,
       tabs: new Set(),
+      opened: new Set(),
       keepalive: setInterval(() => this.send({ type: "ping" }), KEEPALIVE_MS),
     };
     this.lease = lease;
@@ -181,23 +210,43 @@ export class AgentRelay {
     if (this.dependencies.legacyAttached()) {
       throw new Error("Detach the Legacy tab in Settings before running a task.");
     }
-    let tab = await this.dependencies.activeTab();
+    const tab = lease.background
+      ? await this.backgroundTab(lease.background)
+      : await this.foregroundTab();
+    if (typeof tab.id !== "number") throw new Error("Chrome did not create a working tab.");
+    lease.windowId = tab.windowId;
+    await this.attachTab(lease, tab.id);
+    this.send({ type: "ready", tabs: [tabInfo(tab)] });
+  }
+
+  /** The tab the check was planned on, unless it was closed or moved to another site. */
+  private async backgroundTab(page: BackgroundPage): Promise<RelayTab> {
+    const planned =
+      page.tabId === undefined
+        ? undefined
+        : await this.dependencies.existingTab(page.tabId).catch(() => undefined);
+    if (planned && isDebuggableUrl(planned.url) && sameOrigin(planned.url, page.url)) {
+      return planned;
+    }
+    const opened = await this.dependencies.openBackgroundTab(page.url);
+    return { ...opened, url: opened.url || page.url };
+  }
+
+  private async foregroundTab(): Promise<RelayTab> {
+    const tab = await this.dependencies.activeTab();
     if (typeof tab?.id !== "number") {
       throw new Error("Chrome did not report an active tab in this window.");
     }
     if (!isDebuggableUrl(tab.url)) {
       // Chrome pages and the new-tab page cannot be debugged: work beside them.
-      tab = await this.dependencies.createTab({
+      return this.dependencies.createTab({
         url: "about:blank",
         active: true,
         ...(typeof tab.windowId === "number" ? { windowId: tab.windowId } : {}),
         ...(typeof tab.index === "number" ? { index: tab.index + 1 } : {}),
       });
     }
-    if (typeof tab.id !== "number") throw new Error("Chrome did not create a working tab.");
-    lease.windowId = tab.windowId;
-    await this.attachTab(lease, tab.id);
-    this.send({ type: "ready", tabs: [tabInfo(tab)] });
+    return tab;
   }
 
   private async attachTab(lease: Lease, tabId: number): Promise<void> {
@@ -247,9 +296,12 @@ export class AgentRelay {
       case "closeTab":
         await this.dependencies.removeTab(this.leasedTabId(lease, message.tabId));
         return {};
-      case "activateTab":
-        await this.dependencies.activateTab(this.leasedTabId(lease, message.tabId));
+      case "activateTab": {
+        const tabId = this.leasedTabId(lease, message.tabId);
+        // A planned check must not pull the user away from what they are doing.
+        if (!lease.background) await this.dependencies.activateTab(tabId);
         return {};
+      }
       default:
         throw new Error("Unknown relay command.");
     }
@@ -283,10 +335,11 @@ export class AgentRelay {
       throw new Error("The agent tab limit was reached.");
     const tab = await this.dependencies.createTab({
       url,
-      active: message.background !== true,
+      active: message.background !== true && !lease.background,
       ...(typeof lease.windowId === "number" ? { windowId: lease.windowId } : {}),
     });
     if (typeof tab.id !== "number") throw new Error("Chrome did not create the tab.");
+    lease.opened.add(tab.id);
     await this.attachTab(lease, tab.id);
     return tabInfo(tab);
   }
@@ -357,6 +410,7 @@ export class AgentRelay {
 
   onTabRemoved(tabId: number): void {
     const lease = this.lease;
+    lease?.opened.delete(tabId);
     if (!lease?.tabs.delete(tabId)) return;
     this.send({ type: "tabRemoved", tabId });
     this.dependencies.onLeaseChanged();
@@ -378,6 +432,14 @@ export class AgentRelay {
         this.dependencies.detach(tabId).catch(() => undefined),
       ),
     );
+    if (lease.background) {
+      // The user never saw these tabs, so a planned check does not leave them behind.
+      await Promise.all(
+        [...lease.opened].map((tabId) =>
+          this.dependencies.removeTab(tabId).catch(() => undefined),
+        ),
+      );
+    }
     try {
       lease.socket.close();
     } catch {
@@ -407,6 +469,10 @@ export class AgentRelay {
       // A closing socket ends the lease through onclose.
     }
   }
+}
+
+function sameOrigin(left: string | undefined, right: string): boolean {
+  return left !== undefined && new URL(left).origin === new URL(right).origin;
 }
 
 function tabInfo(tab: RelayTab): Record<string, unknown> {

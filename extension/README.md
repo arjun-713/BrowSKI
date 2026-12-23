@@ -95,9 +95,12 @@ are relayed to the host without interpretation; this is transport plumbing,
 not a TypeScript automation implementation.
 
 The extension permissions are `sidePanel`, `nativeMessaging`, `storage`,
-`activeTab`, `debugger`, and `tabs`. The `tabs` permission supports the explicit
+`activeTab`, `debugger`, `tabs`, `alarms`, and `notifications`. `alarms` reconnects to the
+runtime while a check is planned; `notifications` reports it when Chrome is not in front.
+The `tabs` permission supports the explicit
 mention picker (tab titles and URLs in the current window). A top-frame content
-script runs on HTTP(S) pages solely to display the orange activity frame. It
+script runs on HTTP(S) pages solely to display the orange activity frame and the
+result of a planned check. It
 does not collect page data, resolve targets, or execute browser actions.
 These matches may cause Chrome to show a website-access permission notice.
 See Chrome's [content-script documentation](https://developer.chrome.com/docs/extensions/develop/concepts/content-scripts).
@@ -119,11 +122,13 @@ commands to supporting tabs.
   Mentions include only the selected title and URL on send; they do not read
   the other tab's contents or grant control of it. General starts from the active
   tab when Send is pressed; Legacy retains explicit attachment.
-- Attach or drop `.txt`, `.md`, `.csv`, or `.json` files for text context.
-  References are removable. Up to five references fit within the existing
-  4,000-character total task limit; individual files must be at most 32 KB.
-  Excess content is rejected with an explanation, never silently truncated.
-  PDFs, images, and uploading files into websites are not implemented here.
+- Attach or drop `.txt`, `.md`, `.csv`, or `.json` files of at most 32 KB as text context
+  within the 4,000-character task limit. With General, attach up to five PDFs, images, Word or
+  text files of at most 10 MB each: the agent reads them and uploads one to a website only
+  after you approve that upload. They are deleted when the task ends.
+- Ask for something later or repeatedly. Planned checks appear under **Later** with a time and
+  a Cancel button; each runs in the background and reports on the page you are looking at
+  ([ADR-034](../docs/decisions/ADR-034-attachments-and-planned-checks.md)).
 - File contents and draft references stay in panel memory until sending. The
   runtime's normal task and privacy handling applies after sending. Closing
   the panel discards an unsent draft. Failed submissions preserve it.

@@ -36,6 +36,20 @@ JUDGE_ATTACHMENT_CRITERIA = (
     "executed actions contain the upload."
 )
 
+JUDGE_CHECK_CRITERIA = (
+    "This task is one check that the user planned earlier; the program did the waiting and "
+    "starts any further checks itself. It is complete when the answer truthfully reports the "
+    "state observed now. If what the user waits for has not happened yet, saying so is a "
+    "complete result. Do not ask the agent to wait, to repeat the check or to notify the user."
+)
+
+JUDGE_PLANNED_CRITERIA = (
+    "The user asked for something to happen later. The program itself stored and confirmed the "
+    "plan below, and will start it and notify the user without this agent. For that part the "
+    "task is complete when the plan matches what the user asked for and the answer states when "
+    "it runs; do not expect its result yet. Confirmed by the program:"
+)
+
 FINAL_REPORT_REQUEST = (
     "The working budget for this task is used up. Finish now with the done action. Give "
     "everything established so far that answers the original request, then say exactly "

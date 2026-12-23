@@ -409,3 +409,104 @@ async def test_general_reads_and_uploads_a_file_attached_in_the_panel(
     assert "Reference code BRW-2044" in requests[2]
     store = attached_harness.service.socket_path.with_suffix(".attachments")
     assert not store.exists() or not any(store.iterdir()), "the copy is deleted with the task"
+
+
+@pytest.mark.parametrize("attached_harness", ["general"], indirect=True)
+async def test_a_planned_check_runs_in_the_background_and_updates_the_current_page(
+    attached_harness: ProductHarness,
+    article_site: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Plan on one page, move on to another, and get the answer there."""
+    from datetime import UTC, datetime
+
+    from browser_agent.engines import general, product
+    from browser_agent.engines.contracts import EngineResult
+    from browser_agent.engines.general import GeneralConfig
+
+    (tmp_path / "timer.html").write_text("""
+        <title>Queue</title><h1>Queue</h1><p id="left">9 people ahead</p>
+        <script>window.loaded = 'first load'</script>
+    """)
+    (tmp_path / "reading.html").write_text("<title>Reading</title><h1>Something else</h1>")
+    requests: list[str] = []
+    original_run = general.run_general
+
+    def offline_model(request: httpx.Request) -> httpx.Response:
+        requests.append(request.read().decode())
+        match len(requests):
+            case 1:
+                plan = {
+                    "title": "People ahead in the queue",
+                    "task": "Read how many people are ahead",
+                    "minutes_from_now": 10,
+                    "repeat_every_minutes": 10,
+                    "times": 2,
+                }
+                return _offline_reply({"check_later": plan})
+            case 2:
+                return _offline_reply({"done": {"text": "I will check at …", "success": True}})
+            case _:
+                text = "2 people are ahead of you." if "2 people ahead" in requests[-1] else "?"
+                return _offline_reply({"done": {"text": text, "success": True}})
+
+    async def offline_run(goal: str, config: GeneralConfig, **kwargs: Any) -> EngineResult:
+        bounded = config.model_copy(update={"max_calls": 4, "max_steps": 4, "review_rounds": 0})
+        transport = httpx.MockTransport(offline_model)
+        return await original_run(goal, bounded, model_transport=transport, **kwargs)
+
+    monkeypatch.setattr(general, "run_general", offline_run)
+    monkeypatch.setattr(product, "configured_openai_api_key", lambda: "offline-fixture-only")
+    panel, tab = attached_harness.panel, attached_harness.demo
+    await tab.goto(f"{article_site}/timer.html")
+    await tab.bring_to_front()
+    await send_task(panel, "Check this after ten minutes and update me")
+    planned = panel.get_by_role("region", name="Later")
+    await expect(planned).to_contain_text("People ahead in the queue", timeout=50_000)
+    await expect(planned).to_contain_text(re.compile(r"in (9|10) min"))
+    await expect(panel.get_by_label("Task result")).to_be_visible(timeout=30_000)
+    tabs_before = len(tab.context.pages)
+
+    # Ten minutes later: the page moved on by itself, and the user reads something else.
+    await tab.evaluate("document.querySelector('#left').textContent = '2 people ahead'")
+    reading = await tab.context.new_page()
+    await reading.goto(f"{article_site}/reading.html")
+    await reading.bring_to_front()
+    scheduler = attached_harness.service._checks  # pyright: ignore[reportPrivateUsage]
+    scheduler._checks[0].due = datetime.now(UTC)  # pyright: ignore[reportPrivateUsage]
+
+    slip = reading.locator("#browski-check-slip")
+    await expect(slip).to_be_attached(timeout=50_000)
+    assert await reading.evaluate("document.visibilityState") == "visible", "no focus stolen"
+    assert await tab.evaluate("window.loaded") == "first load", "the page was not reloaded"
+    assert len(tab.context.pages) == tabs_before + 1, "the planned tab was used again"
+    await expect(planned).to_contain_text("2 of 2")
+    await expect(panel.get_by_label("Task result")).to_contain_text("2 people are ahead of you.")
+    assert "minutes_from_now" in requests[0]
+    later = [request for request in requests if "The waiting time is over" in request]
+    assert later and all("minutes_from_now" not in request for request in later), (
+        "a check cannot plan further checks"
+    )
+
+    # The slip is out of the page's reach, so its buttons are used like a keyboard user would.
+    worker = tab.context.service_workers[0]
+    side_panels = """async (attempts) => {
+        const open = () => chrome.runtime.getContexts({contextTypes: ['SIDE_PANEL']});
+        while (!(await open()).length && attempts-- > 0)
+            await new Promise((resolve) => setTimeout(resolve, 100));
+        return (await open()).length;
+    }"""
+    assert await worker.evaluate(side_panels, 0) == 0
+    for key in ("Tab", "Tab", "Enter"):
+        await reading.keyboard.press(key)
+    await expect(slip).to_have_count(0)
+    assert await worker.evaluate(side_panels, 100) == 1, "See details opens the panel"
+
+    scheduler._checks[0].due = datetime.now(UTC)  # pyright: ignore[reportPrivateUsage]
+    await expect(slip).to_be_attached(timeout=50_000)
+    await expect(planned).to_have_count(0)
+    await reading.bring_to_front()
+    for key in ("Tab", "Tab", "Tab", "Enter"):
+        await reading.keyboard.press(key)
+    await tab.wait_for_function("document.visibilityState === 'visible'", polling=100)

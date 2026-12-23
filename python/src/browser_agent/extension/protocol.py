@@ -125,6 +125,8 @@ def _valid_payload(message_type: str, payload: object) -> bool:
                 and ("verification" not in fields or _valid_verification(fields["verification"]))
                 and ("attachments" not in fields or _valid_attachment_ids(fields["attachments"]))
             )
+        case "runtime.check.cancel":
+            return _has_only_keys(fields, {"checkId"}) and _text(fields.get("checkId"), maximum=64)
         case "runtime.attachment.chunk":
             size, index = fields.get("size"), fields.get("index")
             return (

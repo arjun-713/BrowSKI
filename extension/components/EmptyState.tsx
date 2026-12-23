@@ -18,6 +18,11 @@ const EXAMPLES = [
     label: "Help fill a form",
     task: "Help me fill in this form with the following details: ",
   },
+  {
+    icon: "wait",
+    label: "Check this page later",
+    task: "Check this page again in 10 minutes and tell me what changed.",
+  },
 ] as const;
 
 export function EmptyState({

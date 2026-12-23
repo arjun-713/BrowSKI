@@ -56,6 +56,19 @@ export function createPanelMessageHandler(dependencies: PanelRouterDependencies)
         case "tab.clearSelection":
           await dependencies.clearSelectedTab();
           return { ...snapshot };
+        case "check.cancel":
+          if (
+            typeof message.checkId !== "string" ||
+            !snapshot.checks?.some((check) => check.checkId === message.checkId)
+          ) {
+            throw new Error("This check has already run or was cancelled.");
+          }
+          if (
+            !dependencies.sendNative("runtime.check.cancel", { checkId: message.checkId })
+          ) {
+            throw new Error("The native host is disconnected.");
+          }
+          return { ...snapshot };
         case "attachment.chunk":
           if (!snapshot.protocolReady) {
             throw new Error("Connect the local runtime before attaching files.");

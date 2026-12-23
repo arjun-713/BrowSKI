@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import fcntl
 import hmac
 import json
@@ -18,13 +19,14 @@ from typing import TYPE_CHECKING, Any, cast
 
 from browser_agent.cli.config import BrowskiConfig, ExecutionEngine, load_config
 from browser_agent.credentials import CredentialStore, SystemCredentialStore
-from browser_agent.extension.agent_relay import AgentRelay, RelayError
+from browser_agent.extension.agent_relay import AgentRelay, BackgroundPage, RelayError
 from browser_agent.extension.attachment_store import AttachmentStore, AttachmentTransferError
 from browser_agent.extension.backend import (
     Attachment,
     ExtensionBackendError,
     ExtensionCdpBackend,
 )
+from browser_agent.extension.check_schedule import CheckScheduler, ScheduledCheck
 from browser_agent.extension.diagnostics import (
     DiagnosticRequest,
     DiagnosticResponse,
@@ -49,6 +51,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from browser_agent.engines.contracts import EngineEvent, EngineResult
+    from browser_agent.engines.later_checks import CheckRequest, CheckRun
     from browser_agent.engines.lifecycle import ActionApproval, TaskControl
     from browser_agent.session import BrowserSession
 
@@ -127,6 +130,7 @@ class ExtensionBridgeService:
         database_path: Path = Path("browski-checkpoints.sqlite"),
         credential_store: CredentialStore | None = None,
         managed_headless: bool = False,
+        checks_path: Path | None = None,
     ) -> None:
         self.socket_path = (socket_path or default_socket_path()).expanduser()
         self.config_path = config_path
@@ -171,6 +175,19 @@ class ExtensionBridgeService:
         self._agent_relay = AgentRelay(self._notify_extension)
         self._attachments = AttachmentStore(self.socket_path.with_suffix(".attachments"))
         self._result_extras: dict[str, object] = {}
+        self._checks = CheckScheduler(
+            checks_path or self.socket_path.with_suffix(".checks.json"),
+            ready=self._can_start_check,
+            run=self._run_check,
+            changed=self._send_checks,
+        )
+        # Nothing may be sent on our own initiative before the handshake is complete.
+        self._extension_ready = False
+        # The planned check that the current task carries out.
+        self._check: CheckRun | None = None
+        self._scheduled_check: ScheduledCheck | None = None
+        self._check_tab: int | None = None
+        self._check_answered = False
 
     @property
     def runtime_session(self) -> dict[str, object] | None:
@@ -235,6 +252,7 @@ class ExtensionBridgeService:
             socket_stat = self.socket_path.lstat()
             self._socket_identity = (socket_stat.st_dev, socket_stat.st_ino)
             os.chmod(self.socket_path, 0o600, follow_symlinks=False)
+            self._checks.start()
         except (BridgeServiceError, OSError, ValueError) as exc:
             await self.close()
             raise BridgeServiceError("could not create the private extension socket") from exc
@@ -261,6 +279,7 @@ class ExtensionBridgeService:
         if self._closed:
             return
         self._closed = True
+        await self._checks.close()
         diagnostic_task = self._diagnostic_task
         if diagnostic_task is not None and not diagnostic_task.done():
             # Cancelling to_thread does not stop Rust. Close the transport first
@@ -460,6 +479,7 @@ class ExtensionBridgeService:
             await self._send_host_hello(writer, methods, events)
             await self._send_runtime_snapshot(writer)
             await self._settings_service.send_credentials_status(writer)
+            self._extension_ready = True
 
             phase = "connected"
             while True:
@@ -480,6 +500,7 @@ class ExtensionBridgeService:
                 extra={"phase": phase, "error_type": type(exc).__name__},
             )
         finally:
+            self._extension_ready = False
             attachment = self._backend.attachment if self._backend is not None else None
             if attachment is not None and self._backend is not None:
                 await self._backend.detach_attachment(attachment.attachment_id)
@@ -566,6 +587,9 @@ class ExtensionBridgeService:
                     self._runtime_session = None
                     await self._cancel_task()
                 await self._send_runtime_snapshot(writer)
+        elif message_type == "runtime.check.cancel":
+            payload = cast(dict[str, object], message["payload"])
+            await self._checks.cancel(cast(str, payload["checkId"]))
         elif message_type == "runtime.attachment.chunk":
             self._attachments.add_chunk(cast(dict[str, object], message["payload"]))
         elif message_type == "runtime.task.submit":
@@ -582,63 +606,16 @@ class ExtensionBridgeService:
                 raise ExtensionProtocolError("attach a browser tab before starting a legacy task")
             if payload.get("sessionId") != self._runtime_session.get("sessionId"):
                 raise ExtensionProtocolError("task belongs to a different browser session")
+            if self._check is not None:
+                # A planned check started just before this task arrived. Show it as the
+                # running task instead of treating the panel as faulty.
+                await self._send_runtime_status(writer)
+                return
             if self._task_task is not None and not self._task_task.done():
                 raise ExtensionProtocolError("a browser task is already running")
             if self._runtime_suspended:
                 raise ExtensionProtocolError("resume or stop the suspended task first")
-            self._task_label = cast(str, payload["task"])[:160]
-            self._run_id = str(uuid.uuid4())
-            self._request_id = cast(str, message["eventId"])
-            recorder = DebugRecorder(load_config(self.config_path).debug)
-            with recorder.bind(self._run_id, cast(str, self._runtime_session["sessionId"])):
-                record_debug(
-                    "task.received",
-                    {
-                        "prompt": payload["task"],
-                        "source": "extension",
-                        "request_id": self._request_id,
-                        "trace_id": self._run_id,
-                        "tab_id": (
-                            self._backend.attachment.tab_id
-                            if self._backend and self._backend.attachment
-                            else None
-                        ),
-                    },
-                )
-            self._pending_approval_id = None
-            self._pending_approval = None
-            self._timeline_events = []
-            self._runtime_session["taskLabel"] = self._task_label
-            self._runtime_session["runId"] = self._run_id
-            self._runtime_session["status"] = "running"
-            self._runtime_session["updatedAt"] = datetime.now(UTC).isoformat()
-            if managed:
-                from browser_agent.engines.lifecycle import APPROVAL_WAIT_SECONDS, TaskControl
-
-                async def events(event: EngineEvent) -> None:
-                    await self._send_managed_event(writer, event)
-
-                async def approvals(request: ActionApproval | None) -> None:
-                    await self._send_managed_approval(writer, request)
-
-                self._engine_control = TaskControl(
-                    config.agent.engine.value,
-                    cast(str, self._runtime_session["provider"]),
-                    events,
-                    approvals=approvals,
-                    approval_wait_seconds=(
-                        config.agent.general_approval_wait_seconds
-                        if config.agent.engine is ExecutionEngine.GENERAL
-                        else APPROVAL_WAIT_SECONDS
-                    ),
-                )
-            self._task_task = asyncio.create_task(
-                self._run_managed_task(writer, payload, self._run_id, config)
-                if managed
-                else self._run_attached_task(writer, cast(str, payload["task"]), self._run_id),
-                name=f"browski-run-{self._run_id}",
-            )
-            await self._send_runtime_status(writer)
+            await self._begin_run(writer, payload, config, request_id=cast(str, message["eventId"]))
         elif message_type == "runtime.approval.respond":
             payload = cast(dict[str, object], message["payload"])
             if (
@@ -739,6 +716,158 @@ class ExtensionBridgeService:
             return
         else:
             raise ExtensionProtocolError("runtime backend is not available for this message")
+
+    async def _begin_run(
+        self,
+        writer: asyncio.StreamWriter,
+        payload: dict[str, object],
+        config: BrowskiConfig,
+        *,
+        request_id: str,
+        check: ScheduledCheck | None = None,
+        page: BackgroundPage | None = None,
+    ) -> None:
+        """Start one validated task, sent by the panel or planned earlier."""
+        assert self._runtime_session is not None
+        self._task_label = check.label if check is not None else cast(str, payload["task"])[:160]
+        self._run_id = str(uuid.uuid4())
+        self._request_id = request_id
+        recorder = DebugRecorder(config.debug)
+        with recorder.bind(self._run_id, cast(str, self._runtime_session["sessionId"])):
+            record_debug(
+                "task.received",
+                {
+                    "prompt": payload["task"],
+                    "source": "planned_check" if check is not None else "extension",
+                    "request_id": self._request_id,
+                    "trace_id": self._run_id,
+                    "tab_id": (
+                        self._backend.attachment.tab_id
+                        if self._backend and self._backend.attachment
+                        else None
+                    ),
+                },
+            )
+        self._pending_approval_id = None
+        self._pending_approval = None
+        self._timeline_events = []
+        self._runtime_session["taskLabel"] = self._task_label
+        self._runtime_session["runId"] = self._run_id
+        self._runtime_session["status"] = "running"
+        self._runtime_session["updatedAt"] = datetime.now(UTC).isoformat()
+        if config.agent.engine is not ExecutionEngine.LEGACY:
+            from browser_agent.engines.lifecycle import APPROVAL_WAIT_SECONDS, TaskControl
+
+            async def events(event: EngineEvent) -> None:
+                await self._send_managed_event(writer, event)
+
+            async def approvals(request: ActionApproval | None) -> None:
+                await self._send_managed_approval(writer, request)
+
+            self._engine_control = TaskControl(
+                config.agent.engine.value,
+                cast(str, self._runtime_session["provider"]),
+                events,
+                approvals=approvals,
+                approval_wait_seconds=(
+                    config.agent.general_approval_wait_seconds
+                    if config.agent.engine is ExecutionEngine.GENERAL
+                    else APPROVAL_WAIT_SECONDS
+                ),
+            )
+        self._task_task = asyncio.create_task(
+            self._run_managed_task(writer, payload, self._run_id, config, page)
+            if config.agent.engine is not ExecutionEngine.LEGACY
+            else self._run_attached_task(writer, cast(str, payload["task"]), self._run_id),
+            name=f"browski-run-{self._run_id}",
+        )
+        await self._send_runtime_status(writer)
+
+    def _can_start_check(self) -> bool:
+        """A check waits for the extension, for the user's own task and for diagnostics."""
+        writer = self._extension_writer
+        return (
+            self._extension_ready
+            and writer is not None
+            and not writer.is_closing()
+            and self._is_engine_session()
+            and not self._has_active_task()
+            and not self._agent_relay.active
+            and (self._diagnostic_task is None or self._diagnostic_task.done())
+        )
+
+    async def _run_check(self, check: ScheduledCheck, occurrence: CheckRun) -> bool:
+        """Carry out one planned check; False when the extension left before its result."""
+        writer = self._extension_writer
+        session = self._runtime_session
+        if writer is None or session is None:
+            return False
+        config = load_config(self.config_path)
+        self._configure_idle_engine_session(config)
+        self._check = occurrence
+        self._scheduled_check = check
+        self._check_tab = None
+        self._check_answered = False
+        try:
+            await self._begin_run(
+                writer,
+                {"task": occurrence.goal(datetime.now().astimezone())},
+                config,
+                request_id=str(uuid.uuid4()),
+                check=check,
+                page=BackgroundPage(check.tab_id, check.page_url or "about:blank"),
+            )
+            if self._task_task is not None:
+                await asyncio.gather(self._task_task, return_exceptions=True)
+        finally:
+            self._check = None
+            self._scheduled_check = None
+            # A replacement tab opened for this check also serves the next one.
+            check.tab_id = self._check_tab or check.tab_id
+        return self._check_answered
+
+    async def _plan_check(self, request: CheckRequest, user_request: str) -> str:
+        check = await self._checks.add(
+            request,
+            user_request=user_request,
+            tab_id=self._agent_relay.tab_of(request.target_id),
+        )
+        return check.check_id
+
+    async def _send_checks(self) -> None:
+        """Show the changed plan in the panel; a reconnecting panel gets it in its snapshot."""
+        if not self._extension_ready:
+            return
+        with contextlib.suppress(RelayError, OSError, TimeoutError):
+            await self._notify_extension(
+                "runtime.checks.updated", {"checks": self._checks.payload()}
+            )
+
+    def _check_extras(self, outcome: str) -> dict[str, object]:
+        """What the extension needs to announce a finished check."""
+        check, plan = self._check, self._scheduled_check
+        if check is None or plan is None:
+            return {}
+        self._check_answered = True
+        verified = outcome == "verified_success"
+        # “Tell me when …” stays quiet while the wait simply continues. A check that cannot
+        # find out, for example after a sign-out, is reported once.
+        news = not check.until or check.last or not (verified or plan.failing)
+        # An unconfirmed “it has happened” is reported, but the checks go on.
+        check.stopped = check.stopped and verified
+        plan.failing = not verified
+        return {
+            "check": {
+                "checkId": plan.check_id,
+                "label": plan.label,
+                "number": check.number,
+                "total": check.times,
+                "last": check.last,
+                "announce": news,
+                "lateMinutes": round(check.late.total_seconds() / 60),
+                **({"tabId": self._check_tab} if self._check_tab is not None else {}),
+            }
+        }
 
     def _reset_task_state(self) -> None:
         self._run_id = None
@@ -920,6 +1049,7 @@ class ExtensionBridgeService:
         payload: dict[str, object],
         run_id: str,
         config: BrowskiConfig,
+        page: BackgroundPage | None = None,
     ) -> None:
         from browser_agent.engines.contracts import CompletionCriteria, EngineStatus
         from browser_agent.engines.product import (
@@ -943,11 +1073,24 @@ class ExtensionBridgeService:
             )
             start_url = cast(str | None, payload.get("startUrl"))
             session_id = cast(str, self._runtime_session["sessionId"])
-            context = TaskContext(attachments=self._attachments.files(attachment_ids))
+            task = cast(str, payload["task"])
+            context = TaskContext(
+                attachments=self._attachments.files(attachment_ids),
+                check_later=(
+                    (lambda request: self._plan_check(request, task))
+                    if self._check is None
+                    else None
+                ),
+                check=self._check,
+            )
+            if page is not None and config.agent.engine is not ExecutionEngine.GENERAL:
+                raise EngineConfigurationError(
+                    "Planned checks need the General engine. Choose it in Settings."
+                )
 
             async def run(cdp_url: str | None = None) -> EngineResult:
                 return await execute_managed_task(
-                    cast(str, payload["task"]),
+                    task,
                     config,
                     start_url=start_url,
                     criteria=criteria,
@@ -962,7 +1105,7 @@ class ExtensionBridgeService:
 
             if config.agent.engine is ExecutionEngine.GENERAL:
                 preflight_general(config)
-                result = await self._run_in_user_tabs(run, control)
+                result = await self._run_in_user_tabs(run, control, page)
             else:
                 result = await run()
             self._result_extras = result_extras(result)
@@ -990,9 +1133,11 @@ class ExtensionBridgeService:
         self,
         run: Callable[[str | None], Awaitable[EngineResult]],
         control: TaskControl,
+        page: BackgroundPage | None,
     ) -> EngineResult:
-        """Lease the user's current tab through the relay for one General task."""
-        async with self._agent_relay.lease() as lease:
+        """Lease the user's current tab, or a background page for a planned check."""
+        async with self._agent_relay.lease(page) as lease:
+            self._check_tab = lease.start_tab_id if page is not None else None
 
             async def stop_when_cancelled_in_browser() -> None:
                 await lease.cancelled.wait()
@@ -1339,6 +1484,7 @@ class ExtensionBridgeService:
                     "outcome": outcome,
                     "summary": summary[:2_000],
                     **self._result_extras,
+                    **self._check_extras(outcome),
                     "finishedAt": datetime.now(UTC).isoformat(),
                     **({"failure": dict(failure)} if failure is not None else {}),
                 },
@@ -1482,6 +1628,7 @@ class ExtensionBridgeService:
                     "session": self._runtime_session,
                     "events": _fitting_events(self._timeline_events),
                     "pendingApproval": self._pending_approval,
+                    "checks": self._checks.payload(),
                 },
             },
         )

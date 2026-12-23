@@ -128,7 +128,13 @@ APIs/events, never by linking agent internals.** Full rationale:
   links), `task_clock.py` excludes waiting. `page_lists.py`, `page_table.py` and
   `page_values.py` count, tabulate and rank kept page text in code; pages of one list
   must always be counted together.
+  `option_scan.py`/`product_options.py` configure products; `attachments.py` and
+  `file_upload.py` own attached files; `later_checks.py` owns planned checks (ADR-034).
+  After `check_later`, waiting and page input are refused in code, not only by prompt.
   An approval must carry its real deadline (`expiresAt`) to the panel.
+  `attachment_store.py` keeps files owner-only until the task ends. `check_schedule.py`
+  stores and starts planned checks; the panel, the on-page slip and Chrome alarms only
+  display, cancel or reconnect, and never decide when a check runs.
 - `python/src/browser_agent/providers/` — authoritative outbound privacy gates.
 - `python/src/browser_agent/persistence/` — encrypted checkpoints, safe run
   metadata, aggregate counters and retention.

@@ -4,6 +4,7 @@ import { ConfirmationCard } from "../../components/ConfirmationCard";
 import { EmptyState } from "../../components/EmptyState";
 import { Icon } from "../../components/Icon";
 import { OrderLine } from "../../components/OrderLine";
+import { PlannedChecks } from "../../components/PlannedChecks";
 import { ResultCard } from "../../components/ResultCard";
 import { SettingsPanel } from "../../components/SettingsPanel";
 import { TaskComposer } from "../../components/TaskComposer";
@@ -57,7 +58,8 @@ function App() {
 
   useEffect(() => {
     if (!result) return;
-    const task = submittedTask.current ?? session?.taskLabel ?? "Browser task";
+    const task =
+      result.check?.label ?? submittedTask.current ?? session?.taskLabel ?? "Browser task";
     setHistory((current) => addReceipts(current, [{ result, task }]));
   }, [result, session?.taskLabel]);
 
@@ -206,6 +208,11 @@ function App() {
       )}
       <div ref={scrollArea} className="panel-scroll-area">
         <div hidden={view !== "thread"} className="thread-view">
+          <PlannedChecks
+            checks={snapshot.checks ?? []}
+            disabled={busy || !snapshot.protocolReady}
+            onCancel={(checkId) => void dispatch({ type: "check.cancel", checkId })}
+          />
           {selectedReceipt && !active ? (
             <div className="tape">
               <OrderLine task={selectedReceipt.task} />
@@ -241,7 +248,12 @@ function App() {
                   result={currentResult}
                   disabled={busy}
                   onRunAgain={() =>
-                    fillComposer(submittedTask.current ?? session?.taskLabel ?? "")
+                    fillComposer(
+                      currentResult.check?.label ??
+                        submittedTask.current ??
+                        session?.taskLabel ??
+                        "",
+                    )
                   }
                 />
               )}

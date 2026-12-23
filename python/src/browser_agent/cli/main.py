@@ -96,10 +96,14 @@ def serve(
             "extension transport is disabled; set extension.transport_mode = 'native_host'"
         )
 
+    endpoint = socket_path or default_socket_path()
+    # The default socket can be in a folder that is emptied at logout; plans must survive.
+    checks_path = Path.home() / ".local" / "state" / "browski" / "checks.json"
     service = ExtensionBridgeService(
-        socket_path or default_socket_path(),
+        endpoint,
         config_path=config_path,
         database_path=database,
+        checks_path=checks_path if endpoint == default_socket_path() else None,
     )
 
     async def _serve() -> None:

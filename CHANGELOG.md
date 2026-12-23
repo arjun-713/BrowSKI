@@ -16,6 +16,12 @@ This file records user-visible changes. BROWSKI is currently preparing version
   the price shown for that configuration.
 - Attach up to five files (PDFs, images, Word and text files, 10 MB each) to a General task.
   The agent reads them, and uploads one to a website only after you approve that upload.
+- Ask for something later or repeatedly (“check this in ten minutes and update me”, “every
+  hour until it is ready”). The check runs in the background while Chrome is open, and the
+  result appears on the page you are on, or as a notification. Planned checks are listed in
+  the side panel and can be cancelled there (ADR-034, extension 0.4.6). Chrome asks for the
+  new notification permission.
+- The extension has its own icon.
 - Side panel 0.4.3: the answer leads when a task ends, answers render as real
   Markdown, long logs are counted and timed correctly, results survive closing the
   panel, and the toolbar icon flags approvals and finished tasks.

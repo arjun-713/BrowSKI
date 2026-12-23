@@ -647,3 +647,55 @@
     color: var(--ink);
     font-size: 15px;
 }
+
+/* Checks waiting for their time: printed above the tape like a till's pending slips. */
+.planned-checks {
+    margin: 4px 4px 12px;
+    padding: 12px 6px 4px 16px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-panel);
+    background: var(--surface);
+}
+.planned-checks h2 {
+    margin: 0 0 4px;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 600;
+}
+.planned-checks ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.planned-checks li {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 12px;
+    align-items: start;
+    padding: 8px 0;
+}
+.planned-checks li + li {
+    border-top: 1px dashed var(--line-strong);
+}
+.planned-checks time {
+    font-family: var(--print);
+    font-size: 15px;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+}
+.planned-checks p {
+    margin: 0;
+}
+.planned-label {
+    display: -webkit-box;
+    overflow: hidden;
+    font-size: 13.5px;
+    line-height: 1.45;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+}
+.planned-meta {
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.5;
+}

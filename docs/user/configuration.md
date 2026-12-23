@@ -63,6 +63,17 @@ offline block hosted inference, but do not turn page loading into an air-gapped
 browser. Debug capture is opt-in under `[debug]`; [debugging](debugging.md) documents
 its bounds, redaction and replay behavior.
 
+## Planned checks
+
+There is nothing to configure. Ask in the panel: “check this after ten minutes and update me”,
+“every hour, up to 8 times” or “tell me when the parcel is out for delivery”. Checks use the
+General engine and its paid model, one short task per check.
+
+They run while Chrome and `browski serve` are running. If Chrome was closed at that time, the
+check runs when you open it again and says how late it is. Plans are stored in
+`~/.local/state/browski/checks.json`, readable only by you, and removed once they have run.
+Cancel a check in the panel under **Later**. At most 10 checks, 48 repeats and 14 days ahead.
+
 ## Legacy-only settings
 
 Choose `agent.engine = "legacy"` explicitly to use the retained Rust/LangGraph/Luna

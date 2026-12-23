@@ -5,6 +5,7 @@ import {
   isRelayHostMessage,
   relayMethodAllowed,
   type AgentRelayDependencies,
+  type BackgroundPage,
   type RelaySocket,
   type RelayTab,
 } from "./agent-relay";
@@ -62,6 +63,12 @@ function setup(
       url: properties.url,
       windowId: properties.windowId,
     })),
+    existingTab: vi.fn(async (tabId: number): Promise<RelayTab | undefined> =>
+      tabId === 55
+        ? { id: 55, url: "https://bank.test/queue?step=2", windowId: 3 }
+        : undefined,
+    ),
+    openBackgroundTab: vi.fn(async (url: string) => ({ id: 90, url, windowId: 1 })),
     removeTab: vi.fn(async () => undefined),
     activateTab: vi.fn(async () => undefined),
     attach: vi.fn(async () => undefined),
@@ -75,10 +82,14 @@ function setup(
   return { relay, socket, dependencies };
 }
 
-async function openLease(relay: AgentRelay, socket: FakeSocket): Promise<void> {
+async function openLease(
+  relay: AgentRelay,
+  socket: FakeSocket,
+  background?: BackgroundPage,
+): Promise<void> {
   relay.handleHostMessage({
     type: "relay.open",
-    payload: { leaseId: LEASE_ID, url: RELAY_URL },
+    payload: { leaseId: LEASE_ID, url: RELAY_URL, background },
   });
   await vi.waitFor(() => expect(socket.onopen).not.toBeNull());
   socket.open();
@@ -109,6 +120,10 @@ describe("relay host messages", () => {
         payload: { leaseId: LEASE_ID, url: "ws://127.0.0.1:1/x" },
       }),
     ).toBe(false);
+    const planned = (background: unknown) =>
+      isRelayHostMessage({ ...valid, payload: { ...valid.payload, background } });
+    expect(planned({ url: "https://example.test/", tabId: 4 })).toBe(true);
+    expect(planned({ url: "file:///etc/passwd" })).toBe(false);
   });
 
   it("refuses cookie, storage and browser-level domains", () => {
@@ -182,6 +197,30 @@ describe("AgentRelay", () => {
       index: 1,
     });
     expect(dependencies.attach).toHaveBeenCalledWith(101);
+  });
+
+  it.each([
+    { tabId: 55, url: "https://bank.test/queue", attached: 55, opened: false },
+    // Moved to another site or closed meanwhile: leave that tab alone.
+    { tabId: 55, url: "https://shop.test/timer", attached: 90, opened: true },
+    { tabId: 56, url: "https://bank.test/queue", attached: 90, opened: true },
+  ])("runs a planned check in the background ($url)", async (plan) => {
+    const { relay, socket, dependencies } = setup();
+    await openLease(relay, socket, { tabId: plan.tabId, url: plan.url });
+    expect(dependencies.attach).toHaveBeenCalledExactlyOnceWith(plan.attached);
+    expect(dependencies.openBackgroundTab.mock.calls.length).toBe(plan.opened ? 1 : 0);
+    expect(dependencies.activeTab).not.toHaveBeenCalled();
+    socket.receive({ type: "activateTab", id: 1, tabId: plan.attached });
+    socket.receive({ type: "createTab", id: 2, url: "https://bank.test/help" });
+    await vi.waitFor(() =>
+      expect(socket.sent.filter((m) => m.type === "result")).toHaveLength(2),
+    );
+    expect(dependencies.activateTab).not.toHaveBeenCalled();
+    expect(dependencies.createTab).toHaveBeenCalledWith(
+      expect.objectContaining({ active: false }),
+    );
+    await relay.end();
+    expect(dependencies.removeTab).toHaveBeenCalledExactlyOnceWith(101);
   });
 
   it("refuses tabs outside the lease and refused methods", async () => {

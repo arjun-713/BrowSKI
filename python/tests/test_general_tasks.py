@@ -7,15 +7,19 @@ import json
 import os
 import re
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
 import httpx
 import pytest
 
+from browser_agent.engines import general_run
 from browser_agent.engines.contracts import EngineEvent, EngineStatus
 from browser_agent.engines.general import GeneralConfig, run_general
+from browser_agent.engines.later_checks import CheckRequest, CheckRun
 from browser_agent.engines.lifecycle import ActionApproval
+from browser_agent.engines.task_context import TaskContext
 from browser_agent.telemetry.debug_log import DebugLogConfig, DebugRecorder
 
 pytestmark = pytest.mark.skipif(
@@ -624,3 +628,102 @@ async def test_judge_receives_evidence_criteria_against_starting_prices(
     assert result.verified, result.model_dump()
     assert len(judge_prompts) == 1
     assert "'From', 'Starting at', base-model" in judge_prompts[0]
+
+
+async def test_a_repeating_check_looks_once_and_ends_with_its_answer(
+    article_site: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The program does the waiting, so a check may not sit on the page itself."""
+    monkeypatch.setattr(general_run, "CHECK_WAIT_SECONDS", 1)
+    (tmp_path / "queue.html").write_text("<h1>Queue</h1><p>Your place: 41</p>")
+    now = datetime.now(UTC)
+    check = CheckRun(
+        task="Read the place in the queue",
+        user_request="Tell me when I am under 100",
+        requested_at=now - timedelta(minutes=5),
+        number=2,
+        times=5,
+        until="the place is under 100",
+    )
+    seen: list[str] = []
+
+    def second_wait(body: dict[str, Any]) -> Action:
+        seen.append(json.dumps(body))
+        return {"wait": {"seconds": 30}}
+
+    def finish(body: dict[str, Any]) -> Action:
+        seen.append(json.dumps(body))
+        return {"stop_checks": {"answer": "You are at place 41."}}
+
+    model = OfflineModel(
+        [
+            {"navigate": {"url": f"{article_site}/queue.html", "new_tab": False}},
+            {"wait": {"seconds": 30}},
+            second_wait,
+            finish,
+        ]
+    )
+    started = asyncio.get_running_loop().time()
+    result = await run_general(
+        check.goal(now.astimezone()),
+        _config(max_steps=6, max_calls=8),
+        api_key="offline-only",
+        model_transport=httpx.MockTransport(model),
+        context=TaskContext(check=check),
+    )
+    assert result.status is EngineStatus.COMPLETED and result.verified, result.model_dump()
+    assert result.answer == "You are at place 41."
+    assert check.stopped
+    assert asyncio.get_running_loop().time() - started < 25, "waiting stays bounded"
+    assert "Do not wait: later" in seen[1] and "Do not wait: later" not in seen[0]
+    assert model.judges == 1, "ending the repeats is judged like any other answer"
+    assert "minutes_from_now" not in seen[0], "a check cannot plan further checks"
+
+
+async def test_the_agent_neither_waits_for_nor_anticipates_its_plan(
+    article_site: str, tmp_path: Path
+) -> None:
+    (tmp_path / "queue.html").write_text(
+        "<h1>Drafts</h1><p id=d>Old draft</p>"
+        "<button onclick=\"document.querySelector('#d').remove()\">Delete</button>"
+    )
+    planned: list[CheckRequest] = []
+
+    async def check_later(request: CheckRequest) -> str:
+        planned.append(request)
+        return "id"
+
+    plan = {"title": "Queue", "task": "Read the place in the queue", "minutes_from_now": 1}
+
+    def finish(body: dict[str, Any]) -> Action:
+        assert "it is not due yet" in json.dumps(body)
+        assert _index(body, "Delete"), "the page is unchanged"
+        return _done("I will delete it in one minute.")
+
+    model = OfflineModel(
+        [
+            {"navigate": {"url": f"{article_site}/queue.html", "new_tab": False}},
+            {"check_later": plan},
+            {"wait": {"seconds": 30}},
+            _click("Delete"),
+            finish,
+        ]
+    )
+
+    async def approve(request: ActionApproval) -> bool:
+        raise AssertionError(f"asked to approve {request} before its time")
+
+    started = asyncio.get_running_loop().time()
+    result = await run_general(
+        "In one minute, delete the draft on this page",
+        _config(max_steps=6, max_calls=8),
+        approve_action=approve,
+        api_key="offline-only",
+        model_transport=httpx.MockTransport(model),
+        context=TaskContext(check_later=check_later),
+    )
+    assert result.verified, result.model_dump()
+    assert asyncio.get_running_loop().time() - started < 25, "the wait was refused"
+    assert [(check.title, check.page_url) for check in planned] == [
+        ("Queue", f"{article_site}/queue.html")
+    ]

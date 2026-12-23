@@ -1,6 +1,12 @@
 import { isRelayHostMessage, type RelayHostMessage } from "./agent-relay";
 import { createNativeEnvelope } from "./native-envelope";
 import {
+  approvalNotice,
+  resultNotice,
+  type CheckNotice,
+  type PlannedCheck,
+} from "./planned-checks";
+import {
   ALLOWED_DEBUGGER_EVENTS,
   ALLOWED_DEBUGGER_METHODS,
   DEBUGGER_PROTOCOL_VERSION,
@@ -31,6 +37,9 @@ type NativeHostDependencies = {
   handleDebuggerCommand: (payload: unknown) => void;
   handleDetachRequest: (payload: Record<string, unknown>) => void;
   handleRelayMessage: (message: RelayHostMessage) => void;
+  onChecksChanged: (checks: PlannedCheck[]) => void;
+  /** Tell the user about a planned check, whatever they are doing now. */
+  notifyCheck: (notice: CheckNotice, tabId: number | undefined) => void;
 };
 
 export class NativeHostController {
@@ -225,6 +234,10 @@ export class NativeHostController {
       case "runtime.task.result":
         this.handleTaskResult(value.payload);
         break;
+      case "runtime.checks.updated":
+        this.setChecks(value.payload.checks);
+        this.dependencies.publishSnapshot();
+        break;
       case "debugger.command":
         this.dependencies.handleDebuggerCommand(value.payload);
         break;
@@ -297,6 +310,7 @@ export class NativeHostController {
       ),
     );
     snapshot.pendingApproval = pendingApproval;
+    this.setChecks(message.payload.checks ?? []);
     if (snapshot.attachment && snapshot.attachment.sessionId !== session?.sessionId) {
       void this.dependencies.detachOwnedTab(
         "The runtime session changed. Attach again to continue.",
@@ -373,8 +387,16 @@ export class NativeHostController {
       this.setHostError("Native host sent an invalid approval request.");
       return;
     }
-    this.dependencies.snapshot.pendingApproval = value;
-    this.dependencies.publishSnapshot();
+    const { snapshot, publishSnapshot, notifyCheck } = this.dependencies;
+    snapshot.pendingApproval = value;
+    publishSnapshot();
+    const notice = approvalNotice(snapshot);
+    if (notice) notifyCheck(notice, undefined);
+  }
+
+  private setChecks(checks: PlannedCheck[]): void {
+    this.dependencies.snapshot.checks = checks;
+    this.dependencies.onChecksChanged(checks);
   }
 
   private handleTaskResult(payload: Record<string, unknown>): void {
@@ -458,6 +480,8 @@ export class NativeHostController {
       this.sequence += 1;
     }
     publishSnapshot();
+    const notice = resultNotice(snapshot.lastResult);
+    if (notice) this.dependencies.notifyCheck(notice, snapshot.lastResult.check?.tabId);
   }
 }
 

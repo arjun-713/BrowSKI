@@ -358,6 +358,10 @@ Groups separated by 1px rules with 24px vertical padding and faded 13px section 
 
 Rendered in a closed shadow root over the user's tab while a task holds it. Working: a breathing ember edge (inset 2px ring plus two inner glows, 2.6s) with a beam of light travelling the border (conic gradient clipped to a 4px ring, 4.8s per lap). Awaiting approval: the beam stops and the edge deepens into a slow strong pulse (3px ring, 2.4s) so it reads as "your turn". Paused: static at 45%. A bottom-centre pill (dark `#141210` fill, ember-tinted border and glow, 12.5px sans) carries a breathing LED, a one-line status and an ember Stop key (28px, 7px corners) that accepts only trusted clicks. The overlay uses literal colour values because page styles cannot reach panel tokens, and it stays dark whatever the page's scheme. Reduced motion removes the sweep and all breathing.
 
+### Later list and page slip (planned checks)
+
+The Later list sits above the tape, aligned to its edges: surface fill, `rule` border, 12px corners, dashed rules between entries. The time is print lettering; label, countdown and repeat are sans. No ember: nothing is live yet. The page slip is a torn piece of tape on somebody else's page, so it carries its own dark palette, stays until closed and holds one finding of at most seven lines, with See details and Go to page. When a check needs approval it uses the hold-slip colours and Review becomes the ember key. It feeds in once over 360ms; reduced motion removes that.
+
 ## Do's and Don'ts
 
 ### Do:

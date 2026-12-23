@@ -107,12 +107,25 @@ class _Tab:
         }
 
 
+@dataclass(frozen=True)
+class BackgroundPage:
+    """Where a planned check works without taking the user's current tab.
+
+    The extension uses this tab while it still shows the same site, and otherwise opens
+    the address in a new background tab.
+    """
+
+    tab_id: int | None
+    url: str
+
+
 @dataclass
 class RelayLease:
     """One task's access to the user's browser through the relay."""
 
     cdp_url: str
     cancelled: asyncio.Event
+    start_tab_id: int | None = None
     cancel_reason: str | None = None
 
 
@@ -125,27 +138,36 @@ class AgentRelay:
     def __init__(self, notify: Notify) -> None:
         self._notify = notify
         self._active = False
+        self._state: _RelayState | None = None
 
     @property
     def active(self) -> bool:
         return self._active
 
     @contextlib.asynccontextmanager
-    async def lease(self) -> AsyncGenerator[RelayLease]:
+    async def lease(self, page: BackgroundPage | None = None) -> AsyncGenerator[RelayLease]:
         if self._active:
             raise RelayError("Another task is already using the browser.")
         self._active = True
         lease_id = str(uuid.uuid4())
-        state = _RelayState()
+        state = self._state = _RelayState()
+        background: dict[str, object] = (
+            {"background": {"url": page.url, **({"tabId": page.tab_id} if page.tab_id else {})}}
+            if page is not None
+            else {}
+        )
         try:
             async with state.serve() as port:
                 extension_url = f"ws://127.0.0.1:{port}/extension/{state.extension_token}"
-                await self._notify("relay.open", {"leaseId": lease_id, "url": extension_url})
+                await self._notify(
+                    "relay.open", {"leaseId": lease_id, "url": extension_url, **background}
+                )
                 try:
                     await state.wait_ready()
                     lease = RelayLease(
                         cdp_url=f"ws://127.0.0.1:{port}/devtools/browser/{state.browser_token}",
                         cancelled=state.cancelled,
+                        start_tab_id=state.start_tab_id,
                     )
                     state.lease = lease
                     yield lease
@@ -155,6 +177,11 @@ class AgentRelay:
                         await self._notify("relay.close", {"leaseId": lease_id})
         finally:
             self._active = False
+            self._state = None
+
+    def tab_of(self, target_id: str | None) -> int | None:
+        """Chrome's tab number for a page target of the running task."""
+        return self._state.tab_of(target_id) if self._state is not None else None
 
 
 class _RelayState:
@@ -172,6 +199,7 @@ class _RelayState:
         self._tabs: dict[int, _Tab] = {}
         self._sessions: dict[str, tuple[int, str | None]] = {}
         self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
+        self.start_tab_id: int | None = None
         self._next_id = 0
         self._discover = False
         self._auto_attach = False
@@ -281,7 +309,8 @@ class _RelayState:
         kind = message["type"]
         if kind == "ready":
             for tab in message["tabs"]:
-                self._add_tab(tab, created_by_agent=bool(tab.get("createdByAgent")))
+                added = self._add_tab(tab, created_by_agent=bool(tab.get("createdByAgent")))
+                self.start_tab_id = self.start_tab_id or added.tab_id
             self._ready.set()
         elif kind == "failed":
             self._failure = str(message["reason"])[:300]
@@ -324,6 +353,9 @@ class _RelayState:
                 f'{{"method":{json.dumps(method)},"params":{body or "{}"},'
                 f'"sessionId":{json.dumps(session_id)}}}'
             )
+
+    def tab_of(self, target_id: str | None) -> int | None:
+        return next((tab.tab_id for tab in self._tabs.values() if tab.target_id == target_id), None)
 
     def _add_tab(self, info: dict[str, Any], *, created_by_agent: bool) -> _Tab:
         tab_id = int(info["tabId"])

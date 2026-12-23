@@ -100,3 +100,12 @@ and fragment removed. Freshness hashing additionally covers the complete resolve
 href privately, so an href-only change invalidates the old decision. Credentials
 and malformed/non-HTTP URLs never become navigation candidates. Saved v1 inputs
 remain useful for provider comparison but cannot reconstruct absent destinations.
+
+## Attached files and planned checks (extension 0.4.6)
+
+[ADR-034](../decisions/ADR-034-attachments-and-planned-checks.md) adds messages within
+protocol v1: `runtime.attachment.chunk`, `runtime.check.cancel` and `runtime.checks.updated`,
+optional `attachments` on submit, `checks` in the snapshot, `check` in a result and `background`
+in `relay.open`. Existing fields keep their meaning. An older extension or host rejects the new
+messages, so update both together. `checks.json` is private to the runtime: an unreadable file is
+ignored, and its plans are lost rather than guessed.

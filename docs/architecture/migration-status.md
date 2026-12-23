@@ -1,6 +1,6 @@
 # BROWSKI 2.0 migration checkpoint
 
-**Status: TARGET / IN MIGRATION.** Updated 2026-10-22.
+**Status: TARGET / IN MIGRATION.** Updated 2026-12-23.
 Canonical plan: root `ARCHITECTURE_PLAN.md`; workflow: root `AGENTS.md`.
 This checkpoint replaces the accumulated phase diary; detailed decisions and
 historical validation remain in ADR-022–030, the evaluation plan and Git history.
@@ -20,7 +20,7 @@ confirmed reuse of the existing key. Four requests were used across the initial
 General and product gates; none in subsequent reliability slices. Routine paid
 inference stays off. No hosted fallback or live Jev request has been made.
 
-## In progress: configuration, attachments, uploads, delayed checks (2026-12-23)
+## Configuration, attachments, uploads, delayed checks (2026-12-23)
 
 - **Configuration: done** (`option_scan.py`, `product_options.py`). Live with gpt-6-luna on
   Apple India (iPhone, MacBook Pro) and Samsung India: one run each, all three verified.
@@ -30,11 +30,25 @@ inference stays off. No hosted fallback or live Jev request has been made.
   `DOM.setFileInputFiles`; the page receives bytes. Live with gpt-6-luna on a local form:
   invoice PDF read, form filled, PDF uploaded and a photographed receipt read; 2 of 2 runs
   verified (23–29 s).
-- **Not started: delayed and repeating checks.** Plan: a model tool plus a bounded service
-  scheduler that leases the original tab in the background, a list with Cancel in the panel,
-  and a notification on the user's current tab.
-- **Also remaining:** ADR-034, AGENTS ownership lines, configuration docs, packaged-browser
-  tests and the full Python suite for these changes.
+- **Delayed and repeating checks: done** (`engines/later_checks.py`,
+  `extension/check_schedule.py`, `src/check-alerts.ts`, `src/planned-checks.ts`), extension
+  0.4.6. Live with gpt-6-luna in the packaged
+  extension on a signed-in local queue page, all with one-minute delays: one-time check 3 of 3,
+  page closed meanwhile 1 of 1, “tell me when” 2 of 2 (first check quiet, second reported),
+  approval at the due time 3 of 3. Each check took 5–11 s and 13,000–23,000 tokens. After a
+  Chrome restart the overdue check ran and correctly reported the lost sign-in (1 run).
+  Earlier runs exposed four faults, now prevented in code: waiting inside a check, waiting for
+  the own plan, doing the planned action at once, and tabs left open.
+- Not measured: public websites with a real delay, delays over a few minutes, macOS
+  notifications while another app is in front (unit test only), and the user's own Chrome.
+- Suites on this Mac at 0.4.6: everything passes except seven tests. Four Legacy tests were known
+  (`test_graph_corrects_field_after_validation_error`, two in `test_smoke_task_integration.py`,
+  `test_user_edit_invalidates_action_before_dispatch`). Three were not listed before: Legacy popups
+  (`…extension_modes[multi_tab]`, `test_unsolicited_existing_popup_…`), which fail the same way at
+  `c0f9be4`, and Laya's `test_transfer_uses_owned_source_…[laya]`, which fails the same way at
+  `90a0c20`. No commit on this branch touched the Rust core or the popup code. One
+  overlay test failed under parallel load and passed alone. Rust is unchanged and was not rerun.
+- Decisions and limits: ADR-034.
 
 ## Completed slices and remaining phases
 

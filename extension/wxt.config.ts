@@ -23,6 +23,9 @@ export default defineConfig({
       "debugger",
       "activeTab",
       "tabs",
+      // Planned checks: reconnect while one is pending, and tell the user its result.
+      "alarms",
+      "notifications",
     ],
     side_panel: {
       default_path: "panel.html",

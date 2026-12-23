@@ -159,4 +159,53 @@ describe("agent panel", () => {
       }),
     );
   });
+
+  it("lists planned checks, cancels them and files their result under their own name", async () => {
+    const check = {
+      checkId: "check-1",
+      label: "Read the queue timer",
+      dueAt: new Date(Date.now() + 9.6 * 60_000).toISOString(),
+      number: 1,
+      total: 3,
+      everyMinutes: 30,
+      state: "planned" as const,
+    };
+    runtime.snapshot = { ...runtime.snapshot, checks: [check] };
+    const { rerender } = render(<App />);
+    expect(screen.getByText("Read the queue timer")).toBeTruthy();
+    expect(screen.getByText("in 10 min · Every 30 min, 1 of 3")).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Cancel check: Read the queue timer" }),
+    );
+    expect(runtime.dispatch).toHaveBeenCalledWith({
+      type: "check.cancel",
+      checkId: "check-1",
+    });
+
+    runtime.snapshot = {
+      ...runtime.snapshot,
+      checks: [],
+      lastResult: {
+        sessionId: "session",
+        runId: "check-run",
+        outcome: "verified_success",
+        summary: "03:12 left",
+        answer: "The timer shows 03:12.",
+        finishedAt: "2026-10-22T10:05:00Z",
+        check: {
+          checkId: "check-1",
+          label: "Read the queue timer",
+          number: 1,
+          total: 1,
+          last: true,
+          announce: true,
+          lateMinutes: 0,
+        },
+      },
+    };
+    rerender(<App />);
+    expect(screen.queryByRole("heading", { name: "Later" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Task history" }));
+    expect(await screen.findByText("Read the queue timer")).toBeTruthy();
+  });
 });

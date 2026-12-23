@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from pydantic import BaseModel
@@ -23,6 +24,19 @@ from browser_agent.engines.file_upload import (
     UploadAttachmentAction,
     UploadError,
     upload_file,
+)
+from browser_agent.engines.later_checks import (
+    STOP_CHECKS_DESCRIPTION,
+    CheckLater,
+    CheckLaterAction,
+    CheckLimitError,
+    CheckRequest,
+    CheckRun,
+    CheckTimeError,
+    StopChecksAction,
+    check_later_description,
+    describe_plan,
+    due_time,
 )
 from browser_agent.engines.lifecycle import ActionApproval, ApprovalHandler
 from browser_agent.engines.local_path import (
@@ -100,7 +114,17 @@ _SECTION_APPROVAL_STATE = """() => {
 
 
 # These read the kept text of opened pages and never touch the browser.
+_NO_MORE_WAITING = (
+    "Do not wait: later checks start by themselves. Finish now with what is known; if you just "
+    "planned a check, tell the user when it runs."
+)
+# Without this, the model tends to do at once what the user wanted done later.
+_PLANNED_FOR_LATER = (
+    "Not done: you planned the later part, and it is not due yet. Do not carry it out now. Finish "
+    "by telling the user when it runs. If something they wanted now is still open, say so."
+)
 _PAGE_TEXT_TOOLS = frozenset({"rank_values", "tabulate_pages", "recall_pages"})
+_PAGE_INPUTS = frozenset({"click", "input", "select_dropdown", "send_keys"})
 _PAGE_CHANGING_TOOLS = frozenset({"product_options", "upload_attachment", "visit_pages"})
 # A whole table must survive the summarizing of older steps.
 _PAGE_TEXT_MEMORY_CHARS = 6_000
@@ -138,6 +162,22 @@ class InteractionPolicy:
     declined: bool = False
     evidence: EvidenceLog | None = None
     attachments: Attachments | None = None
+    check_later: CheckLater | None = None
+    # The planned occurrence this task carries out, if it is one.
+    check: CheckRun | None = None
+    # Confirmations of checks planned in this task, shown to the judge.
+    planned: list[str] = field(default_factory=list[str])
+    # Seconds the agent may still wait by itself; None sets no limit besides the task's own.
+    # The program waits for planned checks, so nothing is gained by sitting on a page.
+    wait_allowance: int | None = None
+
+    def take_wait(self, seconds: int) -> int:
+        if self.wait_allowance is None:
+            return seconds
+        granted = max(0, min(seconds, self.wait_allowance))
+        self.wait_allowance -= granted
+        return granted
+
     # (file, website) pairs approved but not sent yet, so a corrected attempt does not ask twice.
     approved_uploads: set[tuple[str, str]] = field(default_factory=set[tuple[str, str]])
 
@@ -290,6 +330,11 @@ def _dispatched_tools(policy: InteractionPolicy) -> list[tuple[str, str, type[Ba
             ("read_attachment", READ_ATTACHMENT_DESCRIPTION, ReadAttachmentAction),
             ("upload_attachment", UPLOAD_ATTACHMENT_DESCRIPTION, UploadAttachmentAction),
         ]
+    if policy.check_later is not None:
+        now = datetime.now().astimezone()
+        offered.append(("check_later", check_later_description(now), CheckLaterAction))
+    if policy.check is not None and policy.check.repeats:
+        offered.append(("stop_checks", STOP_CHECKS_DESCRIPTION, StopChecksAction))
     if policy.local_path is not None:
         offered.append(("visit_pages", VISIT_PAGES_DESCRIPTION, VisitPagesAction))
     return offered
@@ -556,10 +601,12 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 return self.refuse("This action is unavailable under the browser policy.")
             if operation == "navigate" and not is_http_url(params.get("url")):
                 return self.refuse("Only HTTP(S) navigation without credentials is permitted.")
+            if active_policy.planned and operation in _PAGE_INPUTS | _PAGE_CHANGING_TOOLS:
+                return ActionResult(extracted_content=_PLANNED_FOR_LATER)
             target: RiskTarget | None = None
             before: _ApprovalTarget | None = None
             index = params.get("index")
-            if operation in {"click", "input", "select_dropdown", "send_keys"}:
+            if operation in _PAGE_INPUTS:
                 if operation == "send_keys":
                     index = await self.focused_index(browser)
                 if type(index) is not int:
@@ -682,6 +729,12 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 if page
                 else None
             )
+            if operation == "wait" and active_policy.wait_allowance is not None:
+                seconds = active_policy.take_wait(int(params.get("seconds", 3)))
+                if seconds == 0:
+                    return ActionResult(extracted_content=_NO_MORE_WAITING)
+                params = {**params, "seconds": seconds}
+                action = cast(Any, type(action)).model_validate({"wait": params})
             label = self.action_label(operation, params, target)
             if operation == "switch":
                 matches = [
@@ -703,6 +756,10 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 result = await self.visit_pages(params, browser)
             elif operation == "product_options":
                 result = await self.product_options(params, browser)
+            elif operation == "check_later":
+                result = await self.check_later(params, browser)
+            elif operation == "stop_checks":
+                result = self.stop_checks(params)
             elif operation == "read_attachment":
                 result = await self.read_attachment(params)
             elif operation == "upload_attachment":
@@ -798,6 +855,47 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 long_term_memory=chosen.record,
                 include_extracted_content_only_once=True,
             )
+
+        async def check_later(self, params: dict[str, Any], browser: Any) -> ActionResult:
+            """Hand a later check to the caller, tied to the page the agent is on."""
+            if active_policy.check_later is None:
+                return self.refuse("Nothing can be planned for later here.")
+            action = CheckLaterAction.model_validate(params)
+            now = datetime.now().astimezone()
+            page = await browser.get_current_page()
+            address = str(await page.get_url()) if page is not None else ""
+            try:
+                request = CheckRequest(
+                    title=action.title.strip(),
+                    task=action.task.strip(),
+                    due=due_time(action, now),
+                    every=(
+                        timedelta(minutes=action.repeat_every_minutes)
+                        if action.repeat_every_minutes is not None and action.times > 1
+                        else None
+                    ),
+                    times=action.times,
+                    until=action.until.strip(),
+                    page_url=address if is_http_url(address) else "",
+                    target_id=browser.agent_focus_target_id,
+                )
+                await active_policy.check_later(request)
+            except (CheckTimeError, CheckLimitError) as error:
+                return ActionResult(error=str(error))
+            plan = describe_plan(request, now)
+            if active_policy.attachments is not None:
+                plan += " The attached files will not be available then."
+            active_policy.planned.append(plan)
+            active_policy.wait_allowance = 0
+            return ActionResult(extracted_content=plan, long_term_memory=plan)
+
+        def stop_checks(self, params: dict[str, Any]) -> ActionResult:
+            if active_policy.check is None or not active_policy.check.repeats:
+                return self.refuse("This task is not a repeating check.")
+            active_policy.check.stopped = True
+            answer = StopChecksAction.model_validate(params).answer
+            # Ends the task like done, so the finding still goes through the judge.
+            return ActionResult(is_done=True, success=True, extracted_content=answer)
 
         async def read_attachment(self, params: dict[str, Any]) -> ActionResult:
             if active_policy.attachments is None:
@@ -982,6 +1080,10 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 if not choices:
                     return "Reading the product options"
                 return _bounded_label(f"Choosing {', '.join(choices)}")
+            if operation == "check_later":
+                return _bounded_label(f"Planning a check: {params.get('title', '')}")
+            if operation == "stop_checks":
+                return "Ending the repeated checks"
             if operation == "read_attachment":
                 return _bounded_label(f"Reading “{params.get('file', '')}”")
             if operation == "upload_attachment":
