@@ -1,0 +1,74 @@
+<h2 id="return-title">Return your invoice</h2>
+<p id="return-status" class="visually-hidden" role="status"></p>
+<p class="error problem" id="problem" role="alert" $problem_hidden>$problem</p>
+<div id="closed" data-opens-in="$opens_in" data-delay="$delay" $closed_hidden>
+    <p class="countdown">Opens in <span role="timer" id="countdown">$countdown</span></p>
+    <p>
+        Keep this page open. The upload area appears here by itself, and you can then send
+        back <b class="name">$pdf_name</b>.
+    </p>
+    <noscript><p>JavaScript is off, so reload this page when the time is up.</p></noscript>
+</div>
+<form
+    id="return-form"
+    method="post"
+    action="/bookings/$id#return-invoice"
+    enctype="multipart/form-data"
+    $open_hidden
+>
+    <p>Send back <b class="name">$pdf_name</b> exactly as you downloaded it.</p>
+    <div class="drop" id="drop">
+        <div class="drop-empty" id="drop-empty">
+            <svg viewBox="0 0 48 48" width="48" height="48" aria-hidden="true">
+                <path
+                    d="M13 5h15l9 9v13M13 5v38h14"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.500"
+                    stroke-linejoin="round"
+                    stroke-linecap="round"
+                />
+                <path
+                    d="M28 5v9h9M37 43V31m-5 4.500 5-5 5 5"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.500"
+                    stroke-linejoin="round"
+                    stroke-linecap="round"
+                />
+            </svg>
+            <p>Drag your invoice here, or</p>
+        </div>
+        <div class="file" id="file" hidden>
+            <svg viewBox="0 0 24 24" width="32" height="32" aria-hidden="true">
+                <path
+                    d="M6 2.500h8l4.500 4.500v14.500H6zM14 2.500V7h4.500M9 12h6.500M9 16h6.500"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.600"
+                    stroke-linejoin="round"
+                    stroke-linecap="round"
+                />
+            </svg>
+            <p><b id="file-name"></b><span id="file-size"></span></p>
+            <button type="button" class="link-button" id="remove">Remove</button>
+        </div>
+        <div class="picker">
+            <input
+                type="file"
+                id="invoice"
+                name="invoice"
+                accept="application/pdf,.pdf"
+                aria-describedby="invoice-hint problem"
+                $disabled
+            />
+            <label class="button button-quiet" for="invoice" id="invoice-label"
+                >Choose a PDF</label
+            >
+        </div>
+        <p class="hint" id="invoice-hint">One PDF, up to 10 MB</p>
+    </div>
+    <button class="button button-wide" type="submit" id="send" $disabled>
+        Upload invoice
+    </button>
+</form>

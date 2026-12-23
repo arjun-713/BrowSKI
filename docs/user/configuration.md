@@ -74,6 +74,12 @@ check runs when you open it again and says how late it is. Plans are stored in
 `~/.local/state/browski/checks.json`, readable only by you, and removed once they have run.
 Cancel a check in the panel under **Later**. At most 10 checks, 48 repeats and 14 days ahead.
 
+A check can take files along: “collect the invoice and upload it here in two minutes”. You approve
+that upload once, when it is planned. The files wait in `~/.local/state/browski/checks-files`,
+readable only by you, and are deleted when the check ends or is cancelled.
+
+To try all of this safely, start the [practice site](../../examples/practice-site/README.md).
+
 ## Legacy-only settings
 
 Choose `agent.engine = "legacy"` explicitly to use the retained Rust/LangGraph/Luna

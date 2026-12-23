@@ -57,6 +57,24 @@ inference stays off. No hosted fallback or live Jev request has been made.
   run every time. The overlay is now hidden from the agent: before, its Stop key was offered to the
   model (shown by a test without the marker).
   Limits: no cursor inside embedded pages of other sites, in Legacy or in managed browsers.
+- **Files from pages, and files for planned checks: done** (`engines/file_download.py`,
+  `engines/page_calls.py`, `check_schedule.py`; ADR-035). Live with gpt-6-luna in the packaged
+  extension on `examples/practice-site`: text file read, 14-field form filled, invoice PDF
+  collected, upload planned and approved once, the same PDF uploaded two minutes later and accepted
+  by the site's own byte comparison. With the final code 4 of 4 runs did exactly that with three
+  wordings: 59–64 s and 143,000–181,000 tokens for the first task, 15–18 s and about 53,000 tokens
+  for the upload. The site accepted the file in all 7 earlier runs too, but three of them showed
+  faults that are now prevented in code: one planned the same upload twice, one asked ten times
+  because the file went into a field that was still switched off, and one waited two minutes on the
+  page instead of planning.
+  Not measured: public websites, files on other hosts, and drop-only pages with the live model
+  (automated test only).
+- **Address of tabs that a page opens: fixed** (`extension/agent_relay.py`, extension 0.4.8). Browser
+  Use ignores address changes until it has added a new tab, so such a tab could stay `about:blank`
+  for the agent. The relay now repeats the address after that. Same packaged test, three at a time:
+  8 of 12 runs failed before the relay change, 0 of 12 after it.
+- Suites on this Mac at 0.4.8: the full Python suite passes except the seven tests listed above.
+  After the last changes the ten groups that use the changed code were run again with the same result.
 
 ## Completed slices and remaining phases
 

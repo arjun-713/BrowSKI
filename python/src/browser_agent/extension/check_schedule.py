@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager
@@ -52,6 +53,9 @@ class ScheduledCheck(BaseModel):
     # The latest occurrence found no confirmed answer, and the user was told.
     failing: bool = False
     page_url: str = Field(default="", max_length=4_096)
+    # Names in this check's own folder, and the website the user allowed them to go to.
+    files: list[str] = Field(default_factory=list, max_length=5)
+    upload_host: str = Field(default="", max_length=255)
     # Chrome's tab number; only valid until Chrome restarts, so the address is kept too.
     tab_id: int | None = None
 
@@ -61,10 +65,35 @@ class ScheduledCheck(BaseModel):
 
 
 class CheckStore:
-    """A small owner-only JSON file, replaced as a whole."""
+    """A small owner-only JSON file, replaced as a whole, and one folder of files per check."""
 
     def __init__(self, path: Path) -> None:
         self._path = path
+        self._files = path.with_name(f"{path.stem}-files")
+
+    def keep_files(self, check_id: str, files: tuple[Path, ...]) -> None:
+        """Copy a check's files, so that they outlive the task that planned it."""
+        if not files:
+            return
+        folder = self._files / check_id
+        self._files.mkdir(mode=0o700, parents=True, exist_ok=True)
+        folder.mkdir(mode=0o700, exist_ok=True)
+        for file in files:
+            copy = folder / file.name
+            copy.touch(mode=0o600)
+            shutil.copyfile(file, copy)
+
+    def files_of(self, check: ScheduledCheck) -> tuple[Path, ...]:
+        paths = (self._files / check.check_id / name for name in check.files)
+        return tuple(path for path in paths if path.is_file())
+
+    def remove_other_files(self, wanted: set[str]) -> None:
+        """Delete the files of every check that is over."""
+        if not self._files.is_dir():
+            return
+        for folder in self._files.iterdir():
+            if folder.name not in wanted:
+                shutil.rmtree(folder, ignore_errors=True)
 
     def load(self) -> list[ScheduledCheck]:
         try:
@@ -117,6 +146,7 @@ class CheckScheduler:
 
     def start(self) -> None:
         self._checks = self._store.load()
+        self._store.remove_other_files({check.check_id for check in self._checks})
         self._timer = asyncio.create_task(self._loop(), name="browski-planned-checks")
 
     async def close(self) -> None:
@@ -151,9 +181,17 @@ class CheckScheduler:
             ),
             times=request.times,
             page_url=request.page_url[:4_096],
+            files=[file.name for file in request.files],
+            upload_host=request.upload_host,
             tab_id=tab_id,
         )
+        # Known before the copying starts, so that a save meanwhile keeps the new folder.
         self._checks.append(check)
+        try:
+            await asyncio.to_thread(self._store.keep_files, check.check_id, request.files)
+        except OSError as error:
+            self._checks.remove(check)
+            raise CheckLimitError("The files for this check could not be stored.") from error
         await self._save()
         return check
 
@@ -191,6 +229,8 @@ class CheckScheduler:
 
     async def _save(self) -> None:
         self._store.save(self._checks)
+        running = [self._running[0]] if self._running is not None else []
+        self._store.remove_other_files({check.check_id for check in [*self._checks, *running]})
         self._wake.set()
         await self._changed()
 
@@ -241,6 +281,8 @@ class CheckScheduler:
             until=check.until,
             page_url=check.page_url,
             late=max(timedelta(), self._now() - planned),
+            files=self._store.files_of(check),
+            upload_host=check.upload_host,
         )
         if check.started >= check.times or check.every_minutes is None:
             self._checks.remove(check)

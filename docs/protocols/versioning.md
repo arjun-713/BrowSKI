@@ -110,6 +110,10 @@ in `relay.open`. Existing fields keep their meaning. An older extension or host 
 messages, so update both together. `checks.json` is private to the runtime: an unreadable file is
 ignored, and its plans are lost rather than guessed.
 
+[ADR-035](../decisions/ADR-035-files-from-pages.md) adds `files` and `upload_host` to a stored check.
+Both are optional, so older plans load. A runtime from before this change cannot read plans that
+have them. The extension protocol is unchanged.
+
 ## Visible cursor (extension 0.4.7)
 
 The runtime may send the relay command `Browski.showPointer` with `backendNodeId` or a viewport

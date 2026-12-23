@@ -21,10 +21,19 @@ This file records user-visible changes. BROWSKI is currently preparing version
   result appears on the page you are on, or as a notification. Planned checks are listed in
   the side panel and can be cancelled there (ADR-034, extension 0.4.6). Chrome asks for the
   new notification permission.
+- The agent can collect a file from a page (invoice, ticket, report). It goes to your Downloads
+  folder, and the agent can read it or upload it again. A planned check can take files along:
+  you approve the later upload once, when it is planned (ADR-035).
+- Uploads also work on pages that only accept files by drag and drop. You are not asked about an
+  upload that the page cannot take yet, or about a file that its field already holds.
+- `examples/practice-site` is a small booking website for trying forms, invoices, uploads and
+  planned checks by hand.
 - See the agent's own mouse and keyboard: an orange pointer glides to what it uses, a
   fitted outline marks that element, and a small label shows the text and keys it types.
   Passwords appear as dots. Your own mouse and keyboard stay yours (extension 0.4.7).
 - Fixed: the agent could see the on-page Stop key among the page's buttons.
+- Fixed: a tab that a page opened could stay `about:blank` for the agent when its address
+  arrived while BROWSKI or Browser Use was still adding the tab (extension 0.4.8).
 - The extension has its own icon.
 - Side panel 0.4.3: the answer leads when a task ends, answers render as real
   Markdown, long logs are counted and timed correctly, results survive closing the

@@ -70,10 +70,10 @@ async def test_reads_pdf_text_and_keeps_it_as_evidence(tmp_path: Path) -> None:
     part = await _read(attachments, "Invoice.PDF")
     assert "[page 1 of 2]" in part.text and "Total due 1,234.50 EUR" in part.text
     assert "Payment within 14 days" in part.text and part.images == []
-    assert "seen on attached file invoice.pdf" in log.report("The total is 1234.50 EUR.")
+    assert "seen on file invoice.pdf" in log.report("The total is 1234.50 EUR.")
     with pytest.raises(AttachmentError, match="has 1 part"):
         await _read(attachments, "invoice.pdf", part=2)
-    with pytest.raises(AttachmentError, match="is not attached. Attached files: “invoice.pdf”"):
+    with pytest.raises(AttachmentError, match="Its files: “invoice.pdf”"):
         await _read(attachments, "/etc/passwd")
 
 
@@ -131,6 +131,8 @@ _UPLOAD_PAGE = """<title>Apply</title><h1>Apply</h1>
   <input type=file id=cv accept=".pdf" hidden></section>
 <section><h2>Photo</h2><label id=photo-label>Upload photo<input type=file id=photo
   accept="image/*" style="display:none"></label></section></form>
+<p><input type=file id=kept disabled></p>
+<div id=zone><div>Drag and drop your letter here</div></div>
 <button id=dynamic>Attach a document</button><button id=nothing>Help</button><ul id=log></ul>
 <script>
   const show = input => input.addEventListener('change', async () => {
@@ -142,7 +144,15 @@ _UPLOAD_PAGE = """<title>Apply</title><h1>Apply</h1>
     }
     input.value = '';
   });
-  document.querySelectorAll('input[type=file]').forEach(show);
+  document.querySelectorAll('form input[type=file]').forEach(show);
+  const zone = document.querySelector('#zone');
+  // Like many pages, this one blocks stray drops everywhere.
+  document.addEventListener('dragover', event => event.preventDefault());
+  zone.addEventListener('drop', event => {
+    event.preventDefault();
+    const [file] = event.dataTransfer.files;
+    document.querySelector('#log').innerHTML += `<li>zone|${file.name}|${file.size}</li>`;
+  });
   document.querySelector('#resume').onclick = () => document.querySelector('#cv').click();
   document.querySelector('#dynamic').onclick = () => {
     const input = Object.assign(document.createElement('input'), {type: 'file', id: 'made'});
@@ -174,7 +184,7 @@ async def test_uploads_the_exact_bytes_only_after_approval(tmp_path: Path) -> No
     )
     Thread(target=server.serve_forever, daemon=True).start()
     asked: list[ActionApproval] = []
-    answers = [False, True, True, True]
+    answers = [False, True, True, True, True]
 
     async def approve(request: ActionApproval) -> bool:
         asked.append(request)
@@ -240,12 +250,27 @@ async def test_uploads_the_exact_bytes_only_after_approval(tmp_path: Path) -> No
             assert (await log())[-1] == ["made", *expected[1:]]
             useless = await upload(photo.name, "nothing")
             assert "did not ask for a file" in useless.error
+            await page.evaluate("() => { document.querySelector('form').remove(); }")
+            # A switched-off field takes nothing, so the user is not even asked.
+            questions = len(asked)
+            closed = await upload(photo.name, None)
+            assert "switched off" in closed.error and len(asked) == questions
+            await page.evaluate("() => { document.querySelector('#kept').disabled = false; }")
+            assert (await upload(resume.name, None)).error is None
+            again = await upload(resume.name, None)
+            assert "already holds" in again.extracted_content and len(asked) == questions + 1
+            # A page can take files by drag and drop only.
+            await page.evaluate("() => { document.querySelector('#kept').remove(); }")
+            dropped = await upload(photo.name, None)
+            assert dropped.error is None and "drop area" in dropped.extracted_content
+            assert (await log())[-1] == ["zone", photo.name, str(photo.stat().st_size)]
             # Every upload is approved; the corrected second resume attempt did not ask again.
             assert [request.target.split(" to ")[0] for request in asked] == [
                 resume.name,
                 resume.name,
                 resume.name,
                 photo.name,
+                resume.name,
             ]
     finally:
         server.shutdown()

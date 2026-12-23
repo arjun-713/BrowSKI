@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 
@@ -20,10 +22,15 @@ from browser_agent.engines.attachments import (
 )
 from browser_agent.engines.browser_use_runtime import is_http_url, read_page_evidence
 from browser_agent.engines.evidence import EvidenceLog
+from browser_agent.engines.file_download import (
+    DOWNLOAD_FILE_DESCRIPTION,
+    DownloadFileAction,
+    download_file,
+)
 from browser_agent.engines.file_upload import (
     UPLOAD_ATTACHMENT_DESCRIPTION,
     UploadAttachmentAction,
-    UploadError,
+    already_held,
     upload_file,
 )
 from browser_agent.engines.later_checks import (
@@ -38,6 +45,7 @@ from browser_agent.engines.later_checks import (
     check_later_description,
     describe_plan,
     due_time,
+    is_same_plan,
 )
 from browser_agent.engines.lifecycle import ActionApproval, ApprovalHandler
 from browser_agent.engines.local_path import (
@@ -54,6 +62,7 @@ from browser_agent.engines.native_fields import (
 )
 from browser_agent.engines.option_scan import OptionGroup, ScannedOption
 from browser_agent.engines.owned_tabs import OwnedTab, TabStateChanged, focus_owned_tab
+from browser_agent.engines.page_calls import PageFileError
 from browser_agent.engines.page_table import (
     RECALL_PAGES_DESCRIPTION,
     TABULATE_PAGES_DESCRIPTION,
@@ -124,6 +133,15 @@ _PLANNED_FOR_LATER = (
     "Not done: you planned the later part, and it is not due yet. Do not carry it out now. Finish "
     "by telling the user when it runs. If something they wanted now is still open, say so."
 )
+_LONG_WAIT_SECONDS = 30
+_PLAN_INSTEAD = (
+    "Not waited. If the user named this delay (“in two minutes”) or it is long, plan the rest with "
+    "check_later and finish, so that they can go on working. Otherwise wait again."
+)
+_COUNTS_AS_DONE = (
+    "That part counts as done: finish with success true and tell the user when it runs, unless "
+    "something they wanted now is still missing."
+)
 _PAGE_TEXT_TOOLS = frozenset({"rank_values", "tabulate_pages", "recall_pages"})
 _PAGE_INPUTS = frozenset({"click", "input", "select_dropdown", "send_keys"})
 _PAGE_CHANGING_TOOLS = frozenset({"product_options", "upload_attachment", "visit_pages"})
@@ -168,9 +186,18 @@ class InteractionPolicy:
     check: CheckRun | None = None
     # Confirmations of checks planned in this task, shown to the judge.
     planned: list[str] = field(default_factory=list[str])
+    plans: list[tuple[CheckRequest, datetime]] = field(
+        default_factory=list[tuple[CheckRequest, datetime]]
+    )
     # Seconds the agent may still wait by itself; None sets no limit besides the task's own.
     # The program waits for planned checks, so nothing is gained by sitting on a page.
     wait_allowance: int | None = None
+    waited: int = 0
+
+    def should_plan_instead(self, seconds: int) -> bool:
+        """Say once, not more: some pages really need a longer wait."""
+        before, self.waited = self.waited, self.waited + seconds
+        return self.check_later is not None and before <= _LONG_WAIT_SECONDS < self.waited
 
     def take_wait(self, seconds: int) -> int:
         if self.wait_allowance is None:
@@ -327,10 +354,9 @@ def _dispatched_tools(policy: InteractionPolicy) -> list[tuple[str, str, type[Ba
             ("recall_pages", RECALL_PAGES_DESCRIPTION, RecallPagesAction),
         ]
     if policy.attachments is not None:
-        offered += [
-            ("read_attachment", READ_ATTACHMENT_DESCRIPTION, ReadAttachmentAction),
-            ("upload_attachment", UPLOAD_ATTACHMENT_DESCRIPTION, UploadAttachmentAction),
-        ]
+        offered.append(("download_file", DOWNLOAD_FILE_DESCRIPTION, DownloadFileAction))
+        if policy.attachments.files:
+            offered += _FILE_TOOLS
     if policy.check_later is not None:
         now = datetime.now().astimezone()
         offered.append(("check_later", check_later_description(now), CheckLaterAction))
@@ -339,6 +365,13 @@ def _dispatched_tools(policy: InteractionPolicy) -> list[tuple[str, str, type[Ba
     if policy.local_path is not None:
         offered.append(("visit_pages", VISIT_PAGES_DESCRIPTION, VisitPagesAction))
     return offered
+
+
+# Offered once the task has a file.
+_FILE_TOOLS: tuple[tuple[str, str, type[BaseModel]], ...] = (
+    ("read_attachment", READ_ATTACHMENT_DESCRIPTION, ReadAttachmentAction),
+    ("upload_attachment", UPLOAD_ATTACHMENT_DESCRIPTION, UploadAttachmentAction),
+)
 
 
 def _declare_tool(tools: Any, name: str, description: str, model: type[BaseModel]) -> None:
@@ -738,13 +771,23 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 if page
                 else None
             )
-            if operation == "wait" and active_policy.wait_allowance is not None:
+            if operation == "wait" and active_policy.wait_allowance is None:
+                if active_policy.should_plan_instead(int(params.get("seconds", 3))):
+                    return ActionResult(
+                        extracted_content=_PLAN_INSTEAD, long_term_memory=_PLAN_INSTEAD
+                    )
+            elif operation == "wait":
                 seconds = active_policy.take_wait(int(params.get("seconds", 3)))
                 if seconds == 0:
                     return ActionResult(extracted_content=_NO_MORE_WAITING)
                 params = {**params, "seconds": seconds}
                 action = cast(Any, type(action)).model_validate({"wait": params})
             label = self.action_label(operation, params, target)
+            if operation == "download_file" and type(index) is int:
+                node = await browser.get_element_by_index(index)
+                name = node.ax_node.name if node is not None and node.ax_node is not None else ""
+                if name:
+                    label = _bounded_label(f"Downloading “{' '.join(name.split())}”")
             if operation == "switch":
                 matches = [
                     t
@@ -771,6 +814,8 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 result = self.stop_checks(params)
             elif operation == "read_attachment":
                 result = await self.read_attachment(params)
+            elif operation == "download_file":
+                result = await self.download_file(params, browser)
             elif operation == "upload_attachment":
                 result = await self.upload_attachment(params, browser)
             elif operation in _PAGE_TEXT_TOOLS:
@@ -782,6 +827,8 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
             # proof. Only the owned-tab verifier can set verified here.
             metadata = cast(dict[str, object], result.metadata or {})
             verified = metadata.get("browski_verified")
+            # Some actions only know afterwards what they handled.
+            label = _bounded_label(str(metadata.get("browski_label", label)))
             await active_policy.event(
                 "browser_failed" if result.error else "action_finished",
                 operation,
@@ -888,15 +935,93 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                     page_url=address if is_http_url(address) else "",
                     target_id=browser.agent_focus_target_id,
                 )
+                files = self.files_for_later(action)
+                request = replace(request, files=files)
+                if any(is_same_plan(plan, request, now) for plan in active_policy.plans):
+                    return self.refuse(f"Nothing added, this is already planned. {_COUNTS_AS_DONE}")
+                if files and action.upload_files:
+                    if not is_http_url(address):
+                        return self.refuse("Be on the web page that gets the files, then plan it.")
+                    host = urlsplit(address).hostname or address
+                    names = ", ".join(path.name for path in files)
+                    when = f"{request.due.astimezone(now.tzinfo):%H:%M}"
+                    repeats = f", up to {request.times} times" if request.times > 1 else ""
+                    refusal = await self.approve_upload(
+                        names, host, f"Sending your file to this website at {when}{repeats}"
+                    )
+                    if refusal is not None:
+                        return refusal
+                    request = replace(request, upload_host=host)
                 await active_policy.check_later(request)
-            except (CheckTimeError, CheckLimitError) as error:
+            except (CheckTimeError, CheckLimitError, AttachmentError) as error:
                 return ActionResult(error=str(error))
             plan = describe_plan(request, now)
-            if active_policy.attachments is not None:
-                plan += " The attached files will not be available then."
             active_policy.planned.append(plan)
+            active_policy.plans.append((request, now))
             active_policy.wait_allowance = 0
             return ActionResult(extracted_content=plan, long_term_memory=plan)
+
+        def files_for_later(self, action: CheckLaterAction) -> tuple[Path, ...]:
+            attachments = active_policy.attachments
+            if attachments is None or not (attachments.files or action.files):
+                return ()
+            if action.files is None:
+                raise AttachmentError(
+                    "The later task starts without this task's files "
+                    f"({', '.join(f'“{name}”' for name in attachments.files)}). Name the ones it "
+                    "needs in files, or give files as []."
+                )
+            return tuple(dict.fromkeys(attachments.find(name) for name in action.files))
+
+        async def approve_upload(self, names: str, host: str, reason: str) -> ActionResult | None:
+            """Ask the user; the refusal if the files may not go to this website."""
+            if active_policy.approve is None:
+                return self.refuse(f"Approval is required: {reason}.")
+            if await active_policy.approve(
+                ActionApproval(
+                    action="upload", target=_bounded_label(f"{names} to {host}"), reason=reason
+                )
+            ):
+                return None
+            active_policy.declined = True
+            return self.refuse(f"The user declined to upload {names} to {host}.")
+
+        async def download_file(self, params: dict[str, Any], browser: Any) -> ActionResult:
+            """Keep a file from the page for this task, and give the user a copy."""
+            files = active_policy.attachments
+            if files is None:
+                return self.refuse("Files cannot be downloaded here.")
+            request = DownloadFileAction.model_validate(params)
+            try:
+                downloaded = await download_file(
+                    browser, request.index, lambda: self.press(request.index, browser)
+                )
+                path = files.keep(downloaded.name, downloaded.data)
+            except (PageFileError, AttachmentError, TimeoutError) as error:
+                return ActionResult(error=str(error) or "The download took too long.")
+            for name, description, model in _FILE_TOOLS:
+                if name not in self.registry.registry.actions:
+                    _declare_tool(self, name, description, model)
+            copy = (
+                "The user also has it in the Downloads folder."
+                if downloaded.in_downloads
+                else "Chrome did not confirm a copy in the user's Downloads folder."
+            )
+            done = (
+                f"Downloaded “{path.name}” ({len(downloaded.data):,} bytes). {copy} Read it with "
+                "read_attachment or give it to a website with upload_attachment."
+            )
+            return ActionResult(
+                extracted_content=done,
+                long_term_memory=done,
+                metadata={"browski_label": f"Downloaded “{path.name}”"},
+            )
+
+        async def press(self, index: int | None, browser: Any) -> str | None:
+            """A click under the normal policy, for tools that need one; its error, if any."""
+            model = cast(Any, self.registry.create_action_model())
+            action = model.model_validate({"click": {"index": index}})
+            return (await self.act_general(action, browser)).error
 
         def stop_checks(self, params: dict[str, Any]) -> ActionResult:
             if active_policy.check is None or not active_policy.check.repeats:
@@ -923,9 +1048,7 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
             )
 
         async def upload_attachment(self, params: dict[str, Any], browser: Any) -> ActionResult:
-            """Send one attached file to the current website after the user approved it."""
-            from urllib.parse import urlsplit
-
+            """Send one of the task's files to the current website after the user approved it."""
             request = UploadAttachmentAction.model_validate(params)
             if active_policy.attachments is None:
                 return self.refuse("No file is attached to this task.")
@@ -938,15 +1061,17 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
             if not is_http_url(address):
                 return self.refuse("Files can only be uploaded to an open web page.")
             host = urlsplit(address).hostname or address
+            try:
+                if held := await already_held(browser, path, request.index):
+                    return ActionResult(extracted_content=held, long_term_memory=held)
+            except (PageFileError, TimeoutError) as error:
+                return ActionResult(error=str(error) or "The page did not respond in time.")
             if (path.name, host) not in active_policy.approved_uploads:
-                reason = "Sending your file to this website"
-                if active_policy.approve is None:
-                    return self.refuse(f"Approval is required: {reason}.")
-                if not await active_policy.approve(
-                    ActionApproval(action="upload", target=f"{path.name} to {host}", reason=reason)
-                ):
-                    active_policy.declined = True
-                    return self.refuse(f"The user declined to upload “{path.name}” to {host}.")
+                refusal = await self.approve_upload(
+                    path.name, host, "Sending your file to this website"
+                )
+                if refusal is not None:
+                    return refusal
                 active_policy.approved_uploads.add((path.name, host))
                 current = await browser.get_current_page()
                 if current is None or str(await current.get_url()) != address:
@@ -955,14 +1080,11 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                         phase="freshness",
                     )
 
-            async def click() -> str | None:
-                model = cast(Any, self.registry.create_action_model())
-                action = model.model_validate({"click": {"index": request.index}})
-                return (await self.act_general(action, browser)).error
-
             try:
-                done = await upload_file(browser, path, request.index, click)
-            except (UploadError, TimeoutError) as error:
+                done = await upload_file(
+                    browser, path, request.index, lambda: self.press(request.index, browser)
+                )
+            except (PageFileError, TimeoutError) as error:
                 return ActionResult(error=str(error) or "The page did not respond in time.")
             active_policy.approved_uploads.discard((path.name, host))
             return ActionResult(extracted_content=done, long_term_memory=done)
@@ -1049,8 +1171,6 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
         def action_label(
             self, operation: str, params: dict[str, Any], target: RiskTarget | None
         ) -> str:
-            from urllib.parse import urlsplit
-
             # Page labels often carry layout spaces and a trailing colon.
             name = " ".join(target.label.split()).rstrip(" :*") if target is not None else ""
             name = name or "field"
@@ -1095,6 +1215,8 @@ def navigation_tools(policy: InteractionPolicy | None = None) -> Tools[Any]:
                 return "Ending the repeated checks"
             if operation == "read_attachment":
                 return _bounded_label(f"Reading “{params.get('file', '')}”")
+            if operation == "download_file":
+                return "Downloading a file from this page"
             if operation == "upload_attachment":
                 return _bounded_label(f"Uploading “{params.get('file', '')}”")
             if operation == "tabulate_pages":

@@ -1,0 +1,325 @@
+<div class="band band-form">
+    <div class="wrap">
+        <div class="band-text">
+            <h1>Book a room by the harbour for a week</h1>
+            <p>
+                A long table, a quiet studio and a big hall in an old boat shed. Fill in the
+                form and we make your invoice straight away.
+            </p>
+        </div>
+        <svg class="shed" viewBox="0 0 620 250" aria-hidden="true">
+            <defs>
+                <pattern
+                    id="wave"
+                    width="44"
+                    height="90"
+                    patternUnits="userSpaceOnUse"
+                    y="200"
+                >
+                    <path d="M0 6q11-7 22 0t22 0v70H0z" fill="#083f45" />
+                </pattern>
+                <pattern
+                    id="mesh"
+                    width="9"
+                    height="9"
+                    patternUnits="userSpaceOnUse"
+                    patternTransform="rotate(45)"
+                >
+                    <path d="M0 0h9M0 0v9" stroke="#cfe5e2" stroke-width="1.600" />
+                </pattern>
+                <pattern
+                    id="piles"
+                    width="72"
+                    height="40"
+                    patternUnits="userSpaceOnUse"
+                    x="280"
+                    y="186"
+                >
+                    <path d="M0 0h9v40H0z" fill="#8fb8b5" />
+                </pattern>
+            </defs>
+            <g
+                fill="none"
+                stroke="#cfe5e2"
+                stroke-width="3"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+            >
+                <path d="M300 178 150 44M276 178l28-62 30 62" />
+                <path d="M304 116 392 92M304 116 150 44" stroke-width="2" />
+                <path
+                    d="M150 44C112 62 80 100 66 146M150 44c-22 26-34 66-38 112M150 44c22 24 38 64 44 110M150 44c36 14 66 50 82 92"
+                    stroke-width="2.500"
+                />
+                <path
+                    d="M66 146q84 72 166-10-82 32-166 10z"
+                    fill="url(#mesh)"
+                    stroke-width="2"
+                />
+            </g>
+            <path d="M262 186h2000v26H262z" fill="url(#piles)" />
+            <path d="M262 178h2000v12H262z" fill="#cfe5e2" />
+            <path d="M384 178v-72l54-42 54 42v72z" fill="#f4faf9" />
+            <path d="M492 178v-72l58-46 58 46v72z" fill="#dcecea" />
+            <path
+                d="m374 112 64-50 57 45 55-45 68 54"
+                fill="none"
+                stroke="#083f45"
+                stroke-width="9"
+                stroke-linejoin="round"
+                stroke-linecap="round"
+            />
+            <path d="M414 178v-50h48v50z" fill="#0c5b61" />
+            <path d="M438 128v50" stroke="#f4faf9" stroke-width="2" />
+            <path d="M514 128h30v26h-30zM556 128h30v26h-30z" fill="#f3dc4c" />
+            <path
+                d="M529 128v26M571 128v26M514 141h30M556 141h30"
+                stroke="#0c5b61"
+                stroke-width="2"
+            />
+            <circle cx="550" cy="96" r="7" fill="#0c5b61" />
+            <rect x="-3000" y="200" width="7000" height="60" fill="url(#wave)" />
+            <g class="bob">
+                <path
+                    d="M392 196q14 26 40 30h76q26-2 40-32-20 14-44 15h-70q-24-1-42-13z"
+                    fill="#f3dc4c"
+                />
+                <path
+                    d="M400 206q14 12 34 13h72q20-1 34-14-4 9-11 15-10 6-22 6h-76q-20-2-31-20z"
+                    fill="#b3243a"
+                />
+            </g>
+        </svg>
+    </div>
+</div>
+<main id="main" class="wrap">
+    $error_summary
+    <form class="booking" method="post" action="/" novalidate id="booking-form">
+        <div class="fields">
+            <fieldset>
+                <legend>Your details</legend>
+                <div class="grid">
+                    <div class="field">
+                        <label for="full_name">Full name</label>
+                        $full_name_error
+                        <input
+                            type="text"
+                            id="full_name"
+                            name="full_name"
+                            value="$full_name"
+                            autocomplete="name"
+                            maxlength="80"
+                            required$full_name_state
+                        />
+                    </div>
+                    <div class="field">
+                        <label for="email">Email</label>
+                        $email_error
+                        <input
+                            type="email"
+                            id="email"
+                            name="email"
+                            value="$email"
+                            autocomplete="email"
+                            maxlength="120"
+                            required$email_state
+                        />
+                    </div>
+                    <div class="field">
+                        <label for="phone">Phone</label>
+                        <p class="hint" id="phone-hint">
+                            10-digit mobile number, with or without +91
+                        </p>
+                        $phone_error
+                        <input
+                            type="tel"
+                            id="phone"
+                            name="phone"
+                            value="$phone"
+                            autocomplete="tel"
+                            maxlength="20"
+                            required$phone_state
+                        />
+                    </div>
+                    <div class="field">
+                        <label for="company">Company (optional)</label>
+                        <p class="hint">Shown on the invoice under your name</p>
+                        $company_error
+                        <input
+                            type="text"
+                            id="company"
+                            name="company"
+                            value="$company"
+                            autocomplete="organization"
+                            maxlength="80"
+                            $company_state
+                        />
+                    </div>
+                </div>
+            </fieldset>
+
+            <fieldset>
+                <legend>Billing address</legend>
+                <div class="grid grid-address">
+                    <div class="field wide">
+                        <label for="address">Address</label>
+                        $address_error
+                        <input
+                            type="text"
+                            id="address"
+                            name="address"
+                            value="$address"
+                            autocomplete="address-line1"
+                            maxlength="160"
+                            required$address_state
+                        />
+                    </div>
+                    <div class="field">
+                        <label for="city">City or town</label>
+                        $city_error
+                        <input
+                            type="text"
+                            id="city"
+                            name="city"
+                            value="$city"
+                            autocomplete="address-level2"
+                            maxlength="60"
+                            required$city_state
+                        />
+                    </div>
+                    <div class="field">
+                        <label for="state">State</label>
+                        $state_error
+                        <select
+                            id="state"
+                            name="state"
+                            autocomplete="address-level1"
+                            required$state_state
+                        >
+                            $state_options
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="pin_code">PIN code</label>
+                        $pin_code_error
+                        <input
+                            type="text"
+                            id="pin_code"
+                            name="pin_code"
+                            value="$pin_code"
+                            inputmode="numeric"
+                            autocomplete="postal-code"
+                            maxlength="7"
+                            required$pin_code_state
+                        />
+                    </div>
+                </div>
+            </fieldset>
+
+            <fieldset>
+                <legend>Your week</legend>
+                <fieldset class="choices" id="room">
+                    <legend>Room</legend>
+                    $room_error
+                    <div class="board">$room_choices</div>
+                </fieldset>
+                <div class="grid">
+                    <div class="field">
+                        <label for="start_date">Start date</label>
+                        <p class="hint" id="start_date-hint">
+                            Your week is five working days from this date
+                        </p>
+                        $start_date_error
+                        <input
+                            type="date"
+                            id="start_date"
+                            name="start_date"
+                            value="$start_date"
+                            min="$first_day"
+                            max="$last_day"
+                            required$start_date_state
+                        />
+                    </div>
+                    <div class="field">
+                        <label for="people">Number of people</label>
+                        <p class="hint" id="people-hint">
+                            Desk up to 12, studio 8, hall 30
+                        </p>
+                        $people_error
+                        <input
+                            type="number"
+                            id="people"
+                            name="people"
+                            value="$people"
+                            min="1"
+                            max="30"
+                            step="1"
+                            inputmode="numeric"
+                            required$people_state
+                        />
+                    </div>
+                </div>
+                <fieldset class="choices">
+                    <legend>Extras (optional)</legend>
+                    <div class="board">$extra_choices</div>
+                </fieldset>
+            </fieldset>
+
+            <fieldset>
+                <legend>Anything else</legend>
+                <div class="field half">
+                    <label for="heard">How did you hear about us?</label>
+                    $heard_error
+                    <select id="heard" name="heard" required$heard_state>
+                        $heard_options
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="notes">Notes (optional)</label>
+                    <p class="hint" id="notes-hint">
+                        Arrival time, access needs, room layout. Up to 400 characters.
+                    </p>
+                    $notes_error
+                    <textarea id="notes" name="notes" rows="4" maxlength="400" $notes_state>
+$notes</textarea>
+                </div>
+            </fieldset>
+        </div>
+
+        <aside class="slip" aria-labelledby="slip-title">
+            <h2 id="slip-title">Your price</h2>
+            <div id="quote" aria-live="polite">$quote</div>
+            <p class="slip-note">For one week. No payment is taken on this site.</p>
+        </aside>
+
+        <div class="finish">
+            <details>
+                <summary>Read the house rules</summary>
+                <ul>
+                    <li>The doors are open from 8 am to 8 pm, Monday to Friday.</li>
+                    <li>Leave the room the way you found it.</li>
+                    <li>Cancel up to three days before you start and you owe nothing.</li>
+                    <li>Keep the jetty steps clear, because the ferry uses them.</li>
+                </ul>
+            </details>
+            <div class="field">
+                $terms_error
+                <label class="tick" for="terms">
+                    <input
+                        type="checkbox"
+                        id="terms"
+                        name="terms"
+                        value="yes"
+                        $terms_checked
+                        required$terms_state
+                    />
+                    I agree to the house rules
+                </label>
+            </div>
+            <button class="button" type="submit">Create invoice</button>
+        </div>
+    </form>
+</main>
+<script type="application/json" id="prices">
+    $prices
+</script>

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -144,6 +144,44 @@ async def test_plans_survive_a_restart_of_the_service(tmp_path: Path) -> None:
     await _settle()
     await second.close()
     assert [run.user_request for run in service.runs] == ["Original words"]
+
+
+async def test_a_check_keeps_its_files_until_it_is_over(tmp_path: Path) -> None:
+    clock, service, seen = _Clock(), _Service(), list[bytes]()
+    invoice = tmp_path / "task" / "invoice.pdf"
+    invoice.parent.mkdir()
+    invoice.write_bytes(b"%PDF-1.4 the invoice")
+
+    async def read(occurrence: CheckRun) -> bool:
+        assert occurrence.upload_host == "example.com"
+        assert "already approved uploading" in occurrence.goal(_NOW)
+        seen.extend(path.read_bytes() for path in occurrence.files)
+        return True
+
+    service.act = read
+    kept = tmp_path / "checks-files"
+    first = _scheduler(tmp_path / "checks.json", service, clock)
+    first.start()
+    request = replace(_request(10), files=(invoice,), upload_host="example.com")
+    await first.add(request, user_request="Upload it later", tab_id=7)
+    cancelled = await first.add(
+        replace(_request(20, task="Other"), files=(invoice,)), user_request="", tab_id=7
+    )
+    assert len(list(kept.iterdir())) == 2
+    assert all(path.stat().st_mode & 0o077 == 0 for path in kept.rglob("*"))
+    await first.cancel(cancelled.check_id)
+    assert len(list(kept.iterdir())) == 1
+    await first.close()
+    # The task that planned it is over, and the service was restarted.
+    invoice.unlink()
+    (kept / "left-behind").mkdir()
+    clock.now += timedelta(minutes=11)
+    second = _scheduler(tmp_path / "checks.json", service, clock)
+    second.start()
+    await _settle()
+    await second.close()
+    assert seen == [b"%PDF-1.4 the invoice"]
+    assert list(kept.iterdir()) == [], "nothing stays after the check"
 
 
 async def test_repeats_do_not_pile_up_and_end_early(tmp_path: Path) -> None:

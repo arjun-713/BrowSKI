@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -352,8 +353,6 @@ async def test_general_reads_and_uploads_a_file_attached_in_the_panel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The file travels panel, service, relay and page; scripted inference proves plumbing."""
-    import hashlib
-
     from browser_agent.engines import general, product
     from browser_agent.engines.contracts import EngineResult
     from browser_agent.engines.general import GeneralConfig
@@ -512,6 +511,92 @@ async def test_a_planned_check_runs_in_the_background_and_updates_the_current_pa
     for key in ("Tab", "Tab", "Tab", "Enter"):
         await reading.keyboard.press(key)
     await tab.wait_for_function("document.visibilityState === 'visible'", polling=100)
+
+
+@pytest.mark.parametrize("attached_harness", ["general"], indirect=True)
+async def test_a_downloaded_file_is_uploaded_later_as_approved_when_planned(
+    attached_harness: ProductHarness,
+    article_site: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Collect an invoice, plan its upload, approve once, and find the same bytes uploaded."""
+    from datetime import UTC, datetime
+
+    from browser_agent.engines import general, product
+    from browser_agent.engines.contracts import EngineResult
+    from browser_agent.engines.general import GeneralConfig
+
+    invoice = b"%PDF-1.4\n" + bytes(range(256)) * 5_000
+    (tmp_path / "invoice-17.pdf").write_bytes(invoice)
+    (tmp_path / "order.html").write_text("""
+        <h1>Order 17</h1><a id="get" href="invoice-17.pdf" download>Download invoice</a>
+        <label>Signed invoice<input type="file" id="back"></label><p id="hash"></p>
+        <script>document.querySelector('#back').onchange = async event => {
+          const [file] = event.target.files;
+          const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+          document.querySelector('#hash').textContent = file.name + ' ' +
+            [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+        }</script>
+    """)
+    requests: list[str] = []
+    original_run = general.run_general
+    plan = {
+        "title": "Upload the invoice",
+        "task": "Upload invoice-17.pdf on this page",
+        "minutes_from_now": 10,
+        "files": ["invoice-17.pdf"],
+        "upload_files": True,
+    }
+
+    def offline_model(request: httpx.Request) -> httpx.Response:
+        requests.append(request.read().decode())
+        due = [text for text in requests if "The waiting time is over" in text]
+        if len(due) == 1:
+            return _offline_reply({"upload_attachment": {"file": "invoice-17.pdf"}})
+        if len(requests) == 1:
+            return _offline_reply({"download_file": {"index": _offered_index(request, "get")}})
+        if len(requests) == 2:
+            return _offline_reply({"check_later": plan})
+        return _offline_reply({"done": {"text": "That part is finished.", "success": True}})
+
+    async def offline_run(goal: str, config: GeneralConfig, **kwargs: Any) -> EngineResult:
+        bounded = config.model_copy(update={"max_calls": 5, "max_steps": 5, "review_rounds": 0})
+        transport = httpx.MockTransport(offline_model)
+        return await original_run(goal, bounded, model_transport=transport, **kwargs)
+
+    monkeypatch.setattr(general, "run_general", offline_run)
+    monkeypatch.setattr(product, "configured_openai_api_key", lambda: "offline-fixture-only")
+    panel, tab = attached_harness.panel, attached_harness.demo
+    downloads: list[str] = []
+    tab.on("download", lambda download: downloads.append(download.suggested_filename))
+    await tab.goto(f"{article_site}/order.html")
+    await tab.bring_to_front()
+    await send_task(panel, "Collect the invoice and upload it here in ten minutes")
+    question = panel.get_by_role("heading", name="Upload “invoice-17.pdf” to 127.0.0.1?")
+    await expect(question).to_be_visible(timeout=50_000)
+    await expect(panel.get_by_text("Sending your file to this website at")).to_be_visible()
+    await panel.get_by_role("button", name="Approve action", exact=True).click()
+    planned = panel.get_by_role("region", name="Later")
+    await expect(planned).to_contain_text("Upload the invoice", timeout=30_000)
+    await expect(panel.get_by_label("Task result")).to_be_visible(timeout=30_000)
+    assert downloads == ["invoice-17.pdf"], "the user has a normal download too"
+    assert await tab.locator("#hash").inner_text() == ""
+
+    scheduler = attached_harness.service._checks  # pyright: ignore[reportPrivateUsage]
+    kept = scheduler._store._files  # pyright: ignore[reportPrivateUsage]
+    assert [path.read_bytes() for path in kept.rglob("*.pdf")] == [invoice]
+    scheduler._checks[0].due = datetime.now(UTC)  # pyright: ignore[reportPrivateUsage]
+    digest = hashlib.sha256(invoice).hexdigest()
+    await expect(tab.locator("#hash")).to_have_text(f"invoice-17.pdf {digest}", timeout=50_000)
+    await expect(planned).to_have_count(0, timeout=30_000)
+    due = next(text for text in requests if "The waiting time is over" in text)
+    assert "already approved uploading" in due
+    for _ in range(300):  # The copy goes when the check is completely over.
+        if not list(kept.rglob("*.pdf")):
+            break
+        await asyncio.sleep(0.1)
+    assert not list(kept.rglob("*.pdf"))
 
 
 @pytest.mark.parametrize("attached_harness", ["general"], indirect=True)

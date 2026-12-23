@@ -1,0 +1,6 @@
+# The project's Python rules, but for 3.9: this site runs on the plain system `python3`.
+target-version = "py39"
+line-length = 100
+
+[lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]

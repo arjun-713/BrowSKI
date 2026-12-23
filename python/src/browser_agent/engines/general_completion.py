@@ -30,10 +30,10 @@ JUDGE_EVIDENCE_CRITERIA = (
 )
 
 JUDGE_ATTACHMENT_CRITERIA = (
-    "The user attached files to this task. Their text appears in the source trace as an "
-    "attached file, and the last images you see are attached pictures the agent looked at, "
-    "so check statements about them against those. A file counts as uploaded only if the "
-    "executed actions contain the upload."
+    "This task has files, attached by the user or downloaded from a page. Their text appears in "
+    "the source trace as a file, and the last images you see are pictures from them that the "
+    "agent looked at, so check statements about them against those. A file counts as uploaded or "
+    "downloaded only if the executed actions contain that."
 )
 
 JUDGE_CHECK_CRITERIA = (
@@ -113,7 +113,12 @@ def completion(
 
 
 def review_request(
-    history: AgentHistoryList[Any], status: EngineStatus, *, judged: bool, declined: bool
+    history: AgentHistoryList[Any],
+    status: EngineStatus,
+    *,
+    judged: bool,
+    declined: bool,
+    planned: bool = False,
 ) -> str | None:
     """Ask for one more round when the agent can plausibly fix what is missing."""
     if status is EngineStatus.COMPLETED or not history.is_done():
@@ -122,6 +127,13 @@ def review_request(
         if declined:
             # The user said no; pressing on would work around their decision.
             return None
+        if planned:
+            return (
+                "The later part of the original request is planned and counts as done. Do not plan "
+                "it again and do not carry it out now. If something the user wanted now is still "
+                "missing, do that first. Then finish with success true, give the results so far "
+                "and say when the later part runs."
+            )
         return (
             "You finished without completing the original request. If anything can still be "
             "tried, do it now: another page, the site's own search, or a different control. "

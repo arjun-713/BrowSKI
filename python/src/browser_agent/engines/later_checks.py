@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
+from urllib.parse import urldefrag
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -53,6 +55,21 @@ class CheckLaterAction(BaseModel):
         max_length=300,
         description="For repeats: what the user is waiting for. Ends the repeats early.",
     )
+    files: list[str] | None = Field(
+        default=None,
+        max_length=5,
+        description=(
+            "Names of this task's files (attached or downloaded) that the later task needs. It "
+            "has no others. Use [] for none."
+        ),
+    )
+    upload_files: bool = Field(
+        default=False,
+        description=(
+            "Whether the later task gives those files to the current website. The user is "
+            "asked now, so that it can run alone later."
+        ),
+    )
 
 
 class StopChecksAction(BaseModel):
@@ -70,6 +87,10 @@ class CheckLimitError(RuntimeError):
     """No further check can be planned."""
 
 
+# Two checks of one page this close together are one wish, planned twice.
+_SAME_PLAN = timedelta(minutes=1)
+
+
 @dataclass(frozen=True)
 class CheckRequest:
     """One wanted check, tied to the page the agent was on."""
@@ -82,6 +103,10 @@ class CheckRequest:
     page_url: str
     target_id: str | None
     title: str = ""
+    # Copied when the check is stored, because the task's own files end with it.
+    files: tuple[Path, ...] = ()
+    # The website the user already allowed these files to be uploaded to.
+    upload_host: str = ""
 
 
 @dataclass
@@ -97,6 +122,8 @@ class CheckRun:
     page_url: str = ""
     # How long after the planned time it started, when Chrome or the computer was off.
     late: timedelta = timedelta()
+    files: tuple[Path, ...] = ()
+    upload_host: str = ""
     stopped: bool = False
 
     @property
@@ -128,6 +155,10 @@ class CheckRun:
                 f"The page was {self.page_url}. If this tab shows something unrelated by now, "
                 "open that address in a new tab."
             )
+        if self.upload_host:
+            lines.append(
+                f"The user already approved uploading the files below to {self.upload_host}."
+            )
         if self.repeats:
             lines.append(
                 f"This is check {self.number} of {self.times}. Look once and finish: the program "
@@ -154,7 +185,8 @@ def check_later_description(now: datetime) -> str:
         "this once and finish by telling the user when the check runs. Never do the planned "
         "part already. Never wait in the browser for more than a minute instead, and never "
         "plan a check the user did not ask for. For “tell me when …”, set until and a "
-        f"sensible interval. The local time is now {now:%Y-%m-%d %H:%M} ({now:%A})."
+        "sensible interval. If it needs a file from this page, download that first and name it in "
+        f"files. The local time is now {now:%Y-%m-%d %H:%M} ({now:%A})."
     )
 
 
@@ -193,10 +225,28 @@ def describe_plan(request: CheckRequest, now: datetime) -> str:
         text += f", then every {minutes} minute(s), {request.times} checks in total"
         if request.until:
             text += f", ending early once this happens: {request.until}"
+    if request.files:
+        text += f", with {', '.join(f'“{path.name}”' for path in request.files)}"
+        if request.upload_host:
+            text += f" (the user approved the upload to {request.upload_host})"
     return (
         f"{text}: “{request.task}”. It runs by itself on {request.page_url or 'a new tab'} "
-        "while Chrome is open, and the user can cancel it in the side panel. Finish now and "
+        "while Chrome is open, and the user can cancel it in the side panel. This part counts as "
+        "done. Finish now with success true, unless something wanted now is still missing, and "
         "tell the user the time."
+    )
+
+
+def is_same_plan(
+    stored: tuple[CheckRequest, datetime], wanted: CheckRequest, now: datetime
+) -> bool:
+    """Whether ``wanted`` repeats a check this task stored, in other words or a moment later."""
+    known, stored_at = stored
+    waits = abs((known.due - stored_at) - (wanted.due - now))
+    return (
+        urldefrag(known.page_url).url == urldefrag(wanted.page_url).url
+        and (known.files, known.every, known.times) == (wanted.files, wanted.every, wanted.times)
+        and min(abs(known.due - wanted.due), waits) <= _SAME_PLAN
     )
 
 

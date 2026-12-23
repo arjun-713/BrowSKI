@@ -9,17 +9,15 @@ from __future__ import annotations
 import base64
 import binascii
 import os
-import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-from browser_agent.engines.attachments import MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS
+from browser_agent.engines.attachments import MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, safe_name
 
 # Unsent leftovers are dropped oldest first, so the folder stays bounded.
 _MAX_STORED = 2 * MAX_ATTACHMENTS
-_MAX_NAME_CHARS = 120
 
 
 class AttachmentTransferError(RuntimeError):
@@ -37,15 +35,6 @@ class _Upload:
     @property
     def complete(self) -> bool:
         return not self.broken and self.received == self.size
-
-
-def safe_name(name: str) -> str:
-    """A plain file name that keeps its extension and cannot leave its folder."""
-    name = re.sub(r"[\x00-\x1f\x7f/\\:]+", "_", name).strip().lstrip(".") or "file"
-    stem, dot, extension = name.rpartition(".")
-    if not dot or len(extension) > 12:
-        return name[:_MAX_NAME_CHARS]
-    return f"{stem[: _MAX_NAME_CHARS - len(extension) - 1]}.{extension}"
 
 
 class AttachmentStore:

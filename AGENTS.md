@@ -132,6 +132,8 @@ APIs/events, never by linking agent internals.** Full rationale:
   must always be counted together.
   `option_scan.py`/`product_options.py` configure products; `attachments.py` and
   `file_upload.py` own attached files; `later_checks.py` owns planned checks (ADR-034).
+  `file_download.py` takes files from pages through the page itself (ADR-035): never read the
+  user's Downloads folder, and never open the relay to `Fetch`, `IO` or cookies for it.
   After `check_later`, waiting and page input are refused in code, not only by prompt.
   An approval must carry its real deadline (`expiresAt`) to the panel.
   `attachment_store.py` keeps files owner-only until the task ends. `check_schedule.py`

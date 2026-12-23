@@ -1,0 +1,326 @@
+/* Shared by every page: colours, type, header band, buttons and the price table. */
+
+:root {
+    --sea: #0c5b61;
+    --sea-dark: #083f45;
+    --ink: #10292d;
+    --muted: #48605f;
+    --page: #eef5f4;
+    --foam: #dcecea;
+    --line: #bfd3d1;
+    --edge: #6b8786;
+    --paper: #fff;
+    --paint: #f3dc4c;
+    --error: #a5162c;
+    --good: #14703f;
+    --body: "Avenir Next", Avenir, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+    --sign: "Avenir Next Condensed", "Arial Narrow", "Roboto Condensed", var(--body);
+}
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+}
+
+/* Hidden parts must stay hidden even where a class sets another display value. */
+[hidden] {
+    display: none !important;
+}
+
+html {
+    color-scheme: light;
+    accent-color: var(--sea);
+    scroll-padding-top: 1.5rem;
+    -webkit-text-size-adjust: 100%;
+}
+
+body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--page);
+    color: var(--ink);
+    font: 1.0625rem/1.5 var(--body);
+    caret-color: var(--sea);
+}
+
+::selection {
+    background: var(--paint);
+    color: var(--ink);
+}
+
+h1,
+h2,
+p,
+ul,
+dl,
+dd {
+    margin: 0;
+}
+
+p,
+li,
+dd,
+.choice-note {
+    text-wrap: pretty;
+}
+
+h1,
+h2,
+legend,
+.brand,
+.countdown {
+    font-family: var(--sign);
+    font-weight: 700;
+    line-height: 1.1;
+    text-wrap: balance;
+}
+
+a {
+    color: var(--sea);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.2em;
+}
+
+:focus-visible {
+    outline: 3px solid var(--sea-dark);
+    outline-offset: 3px;
+}
+
+.wrap {
+    width: 100%;
+    max-width: 1160px;
+    margin-inline: auto;
+    padding-inline: clamp(1rem, 4vw, 2.5rem);
+}
+
+.skip {
+    position: absolute;
+    left: 1rem;
+    top: -5rem;
+    z-index: 5;
+    padding: 0.6rem 1rem;
+    background: var(--paint);
+    color: var(--ink);
+}
+
+.skip:focus {
+    top: 1rem;
+}
+
+.visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+.top,
+.band {
+    background: var(--sea);
+    color: #fff;
+}
+
+.top :focus-visible {
+    outline-color: #fff;
+}
+
+.top-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.25rem 1.5rem;
+    padding-block: 1.1rem;
+}
+
+.top-row p {
+    color: #d6e9e7;
+    font-size: 0.95rem;
+}
+
+.brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    color: #fff;
+    font-size: 1.5rem;
+    text-decoration: none;
+}
+
+.band {
+    overflow: hidden;
+}
+
+.band p {
+    max-width: 34rem;
+    color: #e3f1ef;
+    font-size: 1.15rem;
+}
+
+.band h1 {
+    font-size: clamp(2.2rem, 5.4vw, 3.9rem);
+    letter-spacing: -0.01em;
+}
+
+.band-short .wrap {
+    display: grid;
+    gap: 0.75rem;
+    padding-block: 1.5rem 2.5rem;
+}
+
+.band-short p {
+    max-width: 44rem;
+}
+
+.band-short h1 {
+    font-size: clamp(2rem, 4.4vw, 3rem);
+}
+
+.bob {
+    animation: bob 5s ease-in-out infinite alternate;
+}
+
+@keyframes bob {
+    from {
+        transform: translateY(-1.5px);
+    }
+    to {
+        transform: translateY(2px);
+    }
+}
+
+label {
+    font: 600 1.0625rem/1.4 var(--body);
+}
+
+.hint {
+    color: var(--muted);
+    font-size: 0.95rem;
+    line-height: 1.4;
+}
+
+.error {
+    color: var(--error);
+    font-size: 1rem;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.quote {
+    width: 100%;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+}
+
+.quote th,
+.quote td {
+    padding: 0.45rem 0;
+    font-weight: 400;
+    text-align: left;
+    vertical-align: baseline;
+}
+
+.quote td {
+    padding-left: 1rem;
+    text-align: right;
+    white-space: nowrap;
+}
+
+.quote small {
+    color: var(--muted);
+    font-size: 0.95rem;
+    white-space: nowrap;
+}
+
+.quote tfoot tr:first-child > * {
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--line);
+}
+
+.quote .total > * {
+    padding-top: 0.7rem;
+    border-top: 2px solid var(--ink);
+    font-size: 1.35rem;
+    font-weight: 700;
+}
+
+.button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.6rem;
+    min-height: 3rem;
+    padding: 0.65rem 1.5rem;
+    border: 2px solid var(--sea);
+    border-radius: 6px;
+    background: var(--sea);
+    color: #fff;
+    font: 600 1.0625rem/1.3 var(--body);
+    text-align: center;
+    text-decoration: none;
+    cursor: pointer;
+    transition: background-color 0.15s ease-out;
+}
+
+.button:hover {
+    border-color: var(--sea-dark);
+    background: var(--sea-dark);
+}
+
+.button:active {
+    transform: translateY(1px);
+}
+
+.button[aria-disabled="true"] {
+    border-color: var(--edge);
+    background: #557170;
+    cursor: progress;
+}
+
+.button-quiet {
+    background: var(--paper);
+    color: var(--sea);
+}
+
+.button-quiet:hover {
+    background: var(--sea);
+    color: #fff;
+}
+
+.button-wide {
+    width: 100%;
+}
+
+.message {
+    padding-block: 2.5rem 5rem;
+}
+
+.foot {
+    margin-top: auto;
+    border-top: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 0.95rem;
+}
+
+.foot .wrap {
+    padding-block: 1.5rem;
+}
+
+.foot p {
+    max-width: 46rem;
+}
+
+/* Overrides every animation and transition, whatever its selector. */
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation: none !important;
+        transition: none !important;
+    }
+}

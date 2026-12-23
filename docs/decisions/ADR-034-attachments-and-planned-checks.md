@@ -2,6 +2,8 @@
 
 Status: Accepted 2026-12-23 (user request: exact prices for a configuration, files to read
 and upload, and “check this after ten minutes and update me”). Extends ADR-032 and ADR-033.
+ADR-035 adds files taken from pages and files for planned checks.
+A planned part counts as done for the task that planned it.
 
 ## Decision
 
@@ -24,18 +26,18 @@ compares the prices; the model does not guess them.
 
 The agent calls `check_later` once and finishes. It never waits in the browser itself.
 
-| Concern         | Rule                                                                          |
-| --------------- | ----------------------------------------------------------------------------- |
-| Owner of time   | `extension/check_schedule.py` compares wall-clock time; sleep cannot delay it |
-| Bounds          | 10 plans, 48 repeats, 14 days ahead, one at a time, after the user's own task |
-| Run             | A normal bounded General task with the same approvals and the same judge      |
-| Page            | The planned tab, in the background; else the address in a new background tab  |
-| Left open       | The checked page. Tabs the agent opened for the check are closed              |
-| Repeats         | Each looks once. `stop_checks` ends them; only a verified answer counts       |
-| “Tell me when”  | Quiet while the wait continues; news, the last check and one failure report   |
-| Missed time     | Runs once when Chrome is back and says how late it was                        |
-| Crash           | Counted before it starts; repeated once if no answer reached the user         |
-| Enforced limits | After planning: no waiting and no page input. In a check: 30 s of waiting     |
+| Concern         | Rule                                                                                                      |
+| --------------- | --------------------------------------------------------------------------------------------------------- |
+| Owner of time   | `extension/check_schedule.py` compares wall-clock time; sleep cannot delay it                             |
+| Bounds          | 10 plans, 48 repeats, 14 days ahead, one at a time, after the user's own task                             |
+| Run             | A normal bounded General task with the same approvals and the same judge                                  |
+| Page            | The planned tab, in the background; else the address in a new background tab                              |
+| Left open       | The checked page. Tabs the agent opened for the check are closed                                          |
+| Repeats         | Each looks once. `stop_checks` ends them; only a verified answer counts                                   |
+| “Tell me when”  | Quiet while the wait continues; news, the last check and one failure report                               |
+| Missed time     | Runs once when Chrome is back and says how late it was                                                    |
+| Crash           | Counted before it starts; repeated once if no answer reached the user                                     |
+| Enforced limits | After planning: no waiting, no page input, no second plan for the same check. In a check: 30 s of waiting |
 
 The last row is code because live runs showed that instructions were not enough: the model
 planned a check and then also waited for it, or tried to do the planned deletion at once.

@@ -1075,7 +1075,11 @@ class ExtensionBridgeService:
             session_id = cast(str, self._runtime_session["sessionId"])
             task = cast(str, payload["task"])
             context = TaskContext(
-                attachments=self._attachments.files(attachment_ids),
+                attachments=(
+                    self._check.files
+                    if self._check is not None
+                    else self._attachments.files(attachment_ids)
+                ),
                 check_later=(
                     (lambda request: self._plan_check(request, task))
                     if self._check is None

@@ -727,3 +727,54 @@ async def test_the_agent_neither_waits_for_nor_anticipates_its_plan(
     assert [(check.title, check.page_url) for check in planned] == [
         ("Queue", f"{article_site}/queue.html")
     ]
+
+
+async def test_a_planned_part_counts_as_done_and_is_planned_once(
+    article_site: str, tmp_path: Path
+) -> None:
+    (tmp_path / "queue.html").write_text("<h1>Queue</h1><p>You are at place 41.</p>")
+    planned: list[CheckRequest] = []
+
+    async def check_later(request: CheckRequest) -> str:
+        planned.append(request)
+        return "id"
+
+    plan = {"title": "Queue", "task": "Read the place again", "minutes_from_now": 2}
+
+    def plan_again(body: dict[str, Any]) -> Action:
+        assert "is planned and counts as done" in json.dumps(body)
+        return {"check_later": {**plan, "title": "Place", "task": "Look at the place again"}}
+
+    def finish(body: dict[str, Any]) -> Action:
+        assert "Nothing added, this is already planned" in json.dumps(body)
+        return _done("You are at place 41. I will look again in two minutes.")
+
+    model = OfflineModel(
+        [
+            {"navigate": {"url": f"{article_site}/queue.html", "new_tab": False}},
+            {"check_later": plan},
+            _done("You are at place 41. The second look is still ahead.", success=False),
+            plan_again,
+            finish,
+        ]
+    )
+    result = await run_general(
+        "Tell me my place in the queue, and look again in two minutes",
+        _config(max_steps=8, max_calls=10, review_rounds=1),
+        api_key="offline-only",
+        model_transport=httpx.MockTransport(model),
+        context=TaskContext(check_later=check_later),
+    )
+    assert result.verified, result.model_dump()
+    assert [check.title for check in planned] == ["Queue"]
+
+
+async def test_a_long_wait_is_offered_as_a_plan_once() -> None:
+    from browser_agent.engines.general_tools import InteractionPolicy
+
+    async def check_later(request: CheckRequest) -> str:
+        raise AssertionError(f"planned {request}")
+
+    policy = InteractionPolicy(goal="Wait", check_later=check_later)
+    assert [policy.should_plan_instead(20) for _ in range(5)] == [False, True, False, False, False]
+    assert not any(InteractionPolicy(goal="Wait").should_plan_instead(20) for _ in range(5))
