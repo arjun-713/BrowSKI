@@ -34,6 +34,7 @@ export function EmptyState({
   onConnect: () => void;
 }) {
   const disconnected = !snapshot.protocolReady;
+  const hostMissing = /host not found|forbidden/i.test(snapshot.hostError ?? "");
   const needsKey =
     !disconnected &&
     !snapshot.openAiKeyConfigured &&
@@ -66,10 +67,18 @@ export function EmptyState({
                 ? "Connecting to your runtime…"
                 : "Connect your local runtime"}
             </h3>
-            <p>
-              Start BROWSKI on this computer with <code>browski serve</code>, then retry.
-              You can draft a task below.
-            </p>
+            {hostMissing ? (
+              <p>
+                Chrome can’t find BROWSKI on this computer. Run{" "}
+                <code>browski-install-native-host</code> as the install guide shows, then
+                retry.
+              </p>
+            ) : (
+              <p>
+                Start BROWSKI on this computer with <code>browski serve</code>, then retry.
+                You can draft a task below.
+              </p>
+            )}
             {snapshot.hostError && (
               <details className="technical-detail">
                 <summary>

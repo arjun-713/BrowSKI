@@ -3,7 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ActionTimeline } from "../../components/ActionTimeline";
 import { ConfirmationCard } from "../../components/ConfirmationCard";
 import { EmptyState } from "../../components/EmptyState";
-import { AnswerText, ResultCard } from "../../components/ResultCard";
+import { AnswerText } from "../../components/AnswerText";
+import { OrderLine } from "../../components/OrderLine";
+import { ResultCard } from "../../components/ResultCard";
 import { TaskComposer } from "../../components/TaskComposer";
 import {
   isNativeHostMessage,
@@ -13,6 +15,7 @@ import {
   type TaskResult,
   type TimelineEvent,
 } from "../../src/protocol";
+import { boundTimeline } from "../../src/timeline";
 
 const snapshot: ExtensionSnapshot = {
   host: "connected",
@@ -101,6 +104,62 @@ describe("task thread", () => {
     expect(screen.getByText("Find source 1 for the requested answer.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Pause task" }));
     expect(onControl).toHaveBeenCalledWith("pause");
+  });
+
+  it("folds the log when the task ends so the answer leads", () => {
+    const { rerender } = render(<ActionTimeline events={events} status="running" />);
+    expect(screen.getAllByRole("listitem")).toHaveLength(6);
+    rerender(<ActionTimeline events={events} status="completed" />);
+    expect(screen.queryAllByRole("listitem")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Show all 8 steps" }));
+    expect(screen.getAllByRole("listitem")).toHaveLength(8);
+    fireEvent.click(screen.getByRole("button", { name: "Hide steps" }));
+    expect(screen.queryAllByRole("listitem")).toHaveLength(0);
+  });
+
+  it("counts and times a long run whose oldest steps were dropped", () => {
+    vi.useFakeTimers({ now: Date.parse("2026-10-22T11:30:00Z") });
+    const step = (sequence: number, time: string): TimelineEvent => ({
+      ...events[0],
+      eventId: `long-${sequence}`,
+      sequence,
+      createdAt: time,
+      label: `Opened page ${sequence}`,
+    });
+    const kept = [
+      step(1, "2026-10-22T10:00:00Z"),
+      step(501, "2026-10-22T11:29:00Z"),
+      step(502, "2026-10-22T11:29:30Z"),
+    ];
+    render(<ActionTimeline events={kept} status="running" />);
+    const meter = screen.getByLabelText("Progress so far");
+    expect(meter.textContent).toBe("502 lines · 1h 30m");
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(meter.textContent).toBe("502 lines · 1h 31m");
+    expect(boundTimeline(Array.from({ length: 900 }, (_, n) => step(n + 1, "x")))).toEqual(
+      expect.arrayContaining([expect.objectContaining({ sequence: 1 })]),
+    );
+  });
+
+  it("folds repeated lines and shows which page of the site each one opened", () => {
+    const opened = [1, 2, 3].map((page): TimelineEvent => ({
+      ...events[0],
+      eventId: `open-${page}`,
+      sequence: page,
+      label: "Opened shop.example",
+      pageUrl: `https://shop.example/list/page-${page}`,
+    }));
+    render(<ActionTimeline events={opened} status="running" />);
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.getByLabelText("Repeated 3 times").textContent).toBe("×3");
+    expect(screen.getByText("/list/page-3")).toBeTruthy();
+  });
+
+  it("folds a long task and opens it on request", () => {
+    const task = "Compare every laptop on this page. ".repeat(6);
+    render(<OrderLine task={task} />);
+    fireEvent.click(screen.getByRole("button", { name: "Show full task" }));
+    expect(screen.getByRole("button", { name: "Show less" })).toBeTruthy();
   });
 
   it("renders a verified answer, safe links, stats, copy and run-again", async () => {
@@ -218,7 +277,17 @@ describe("additive panel contracts", () => {
       payload,
     });
     expect(isNativeHostMessage(frame(result))).toBe(true);
-    expect(isNativeHostMessage(frame({ ...result, answer: "x".repeat(4001) }))).toBe(false);
+    expect(isNativeHostMessage(frame({ ...result, answer: "x".repeat(20_001) }))).toBe(
+      false,
+    );
+    expect(isNativeHostMessage(frame({ ...result, answer: "x".repeat(20_000) }))).toBe(
+      true,
+    );
+    const counted = { ...result.stats!, localDecisions: 9, tokens: 54_548 };
+    expect(isNativeHostMessage(frame({ ...result, stats: counted }))).toBe(true);
+    expect(
+      isNativeHostMessage(frame({ ...result, stats: { ...counted, tokens: -1 } })),
+    ).toBe(false);
     expect(
       isNativeHostMessage(
         frame({ ...result, verdict: { verified: true, reason: "x".repeat(501) } }),
@@ -257,5 +326,36 @@ describe("answer rendering", () => {
     expect(screen.getAllByRole("row")).toHaveLength(3);
     expect(table.textContent).not.toContain("---");
     expect(screen.getByText("<b>Amazon.in</b>")).toBeTruthy();
+  });
+
+  it("renders the Markdown agents really write instead of a run-on paragraph", () => {
+    const { container } = render(
+      <AnswerText
+        text={[
+          "**Page 1**",
+          "- Starship Caught — 1,377 points",
+          "- Tell HN — *725* points",
+          "",
+          "## Details",
+          "1. Fantasy",
+          "   - Page `2`",
+          "2. Mystery",
+          "",
+          "```json",
+          '{ "size": "medium" }',
+          "```",
+          "See https://x.example/a_(b). <img src=x onerror=alert(1)>",
+          "[bad](javascript:alert(1))",
+        ].join("\n")}
+      />,
+    );
+    const lists = Array.from(container.querySelectorAll("ul, ol"), (list) => list.tagName);
+    expect(lists).toEqual(["UL", "OL", "UL"]);
+    expect(screen.getByRole("heading", { name: "Details" })).toBeTruthy();
+    expect(container.querySelector("pre")?.textContent).toBe('{ "size": "medium" }');
+    expect(container.querySelector("em")?.textContent).toBe("725");
+    expect(container.querySelector("ol ul code")?.textContent).toBe("2");
+    expect(container.querySelectorAll("img")).toHaveLength(0);
+    expect(screen.getAllByRole("link")).toHaveLength(1);
   });
 });

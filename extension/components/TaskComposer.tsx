@@ -137,7 +137,7 @@ export function TaskComposer({
       }}
     >
       <form onSubmit={(event) => void submitTask(event)} className="composer-form">
-        {engine !== "legacy" && (
+        {engine !== "legacy" && !active && (
           <TaskOutcomeFields
             draft={outcome}
             disabled={locked || !canSubmit}

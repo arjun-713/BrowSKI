@@ -3,6 +3,8 @@ import { isMechanicalEvaluation, isMechanicalFunctionCall } from "./mechanical-s
 export const PROTOCOL_VERSION = 1 as const;
 export const DEBUGGER_PROTOCOL_VERSION = 1 as const;
 export const MAX_EXTENSION_TO_HOST_MESSAGE_BYTES = 8 * 1024 * 1024;
+// Mirrors MAX_ANSWER_CHARS in the Python engine contracts.
+export const MAX_ANSWER_LENGTH = 20_000;
 export const MAX_HOST_TO_EXTENSION_MESSAGE_BYTES = 1024 * 1024;
 
 export type EventEnvelope<TType extends string, TPayload> = {
@@ -521,7 +523,14 @@ export type TaskResult = {
   failure?: SafeFailureMetadata;
   answer?: string;
   verdict?: { verified: boolean; reason: string };
-  stats?: { steps: number; actions: number; modelCalls: number; durationMs: number };
+  stats?: {
+    steps: number;
+    actions: number;
+    modelCalls: number;
+    durationMs: number;
+    localDecisions?: number;
+    tokens?: number;
+  };
 };
 
 export type ExtensionSnapshot = {
@@ -552,6 +561,10 @@ export function isPlainRecord(value: unknown): value is Record<string, unknown> 
 
 function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
   return Object.keys(value).every((key) => allowed.includes(key));
+}
+
+function isCount(value: unknown): boolean {
+  return Number.isSafeInteger(value) && Number(value) >= 0;
 }
 
 function isFiniteNumber(value: unknown): value is number {
@@ -937,7 +950,8 @@ export function isNativeHostMessage(value: unknown): value is NativeHostMessage 
       typeof payload.finishedAt === "string" &&
       Number.isFinite(Date.parse(payload.finishedAt)) &&
       (payload.answer === undefined ||
-        (typeof payload.answer === "string" && payload.answer.length <= 4000)) &&
+        (typeof payload.answer === "string" &&
+          payload.answer.length <= MAX_ANSWER_LENGTH)) &&
       (payload.verdict === undefined ||
         (isPlainRecord(payload.verdict) &&
           typeof payload.verdict.verified === "boolean" &&
@@ -945,10 +959,11 @@ export function isNativeHostMessage(value: unknown): value is NativeHostMessage 
           payload.verdict.reason.length <= 500)) &&
       (payload.stats === undefined ||
         (isPlainRecord(payload.stats) &&
-          ["steps", "actions", "modelCalls", "durationMs"].every(
-            (key) =>
-              Number.isSafeInteger((payload.stats as Record<string, unknown>)[key]) &&
-              Number((payload.stats as Record<string, unknown>)[key]) >= 0,
+          ["steps", "actions", "modelCalls", "durationMs"].every((key) =>
+            isCount((payload.stats as Record<string, unknown>)[key]),
+          ) &&
+          [payload.stats.localDecisions, payload.stats.tokens].every(
+            (value) => value === undefined || isCount(value),
           ))) &&
       (payload.failure === undefined ||
         (payload.outcome === "failed" && isSafeFailureMetadata(payload.failure)))

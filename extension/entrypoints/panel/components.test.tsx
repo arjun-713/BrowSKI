@@ -2,7 +2,6 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { renderHook, act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmationCard } from "../../components/ConfirmationCard";
-import { ConnectionStatus } from "../../components/ConnectionStatus";
 import { SettingsPanel } from "../../components/SettingsPanel";
 import { TaskComposer } from "../../components/TaskComposer";
 import type {
@@ -35,31 +34,6 @@ afterEach(() => {
 });
 
 describe("panel components", () => {
-  it("shows unavailable and host-error connection states", () => {
-    const { rerender } = render(
-      <ConnectionStatus snapshot={EMPTY_SNAPSHOT} busy={false} onDispatch={vi.fn()} />,
-    );
-
-    expect(screen.getByRole("heading", { name: "Browser companion" })).toBeTruthy();
-    expect(screen.getByText("Disconnected")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Connect runtime host" })).toBeTruthy();
-
-    rerender(
-      <ConnectionStatus
-        snapshot={{
-          ...EMPTY_SNAPSHOT,
-          host: "error",
-          hostError: "Native host unavailable",
-        }}
-        busy={false}
-        onDispatch={vi.fn()}
-      />,
-    );
-
-    expect(screen.getByText("Connection error")).toBeTruthy();
-    expect(screen.getByText("Native host unavailable")).toBeTruthy();
-  });
-
   it("refuses a new task while the runtime session is paused", () => {
     const onDispatch = vi.fn().mockResolvedValue({});
     render(

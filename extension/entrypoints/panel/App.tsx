@@ -3,18 +3,20 @@ import { ActionTimeline } from "../../components/ActionTimeline";
 import { ConfirmationCard } from "../../components/ConfirmationCard";
 import { EmptyState } from "../../components/EmptyState";
 import { Icon } from "../../components/Icon";
+import { OrderLine } from "../../components/OrderLine";
 import { ResultCard } from "../../components/ResultCard";
 import { SettingsPanel } from "../../components/SettingsPanel";
 import { TaskComposer } from "../../components/TaskComposer";
-import type {
-  PendingApproval,
-  RuntimeSettingsUpdate,
-  TaskResult,
-} from "../../src/protocol";
+import type { PendingApproval, RuntimeSettingsUpdate } from "../../src/protocol";
+import {
+  addReceipts,
+  loadReceipts,
+  receiptKey,
+  saveReceipts,
+  type Receipt,
+} from "../../src/receipts";
 import { canStartTask } from "../../src/run-controls";
 import { useRuntimeConnection, type DispatchResult } from "./useRuntimeConnection";
-
-type Receipt = { result: TaskResult; task: string };
 
 function App() {
   const { snapshot, panelError, busy, autoConnect, dispatch, saveAutoConnect } =
@@ -48,17 +50,20 @@ function App() {
   );
 
   useEffect(() => {
+    void loadReceipts().then((stored) =>
+      setHistory((current) => addReceipts(current, stored)),
+    );
+  }, []);
+
+  useEffect(() => {
     if (!result) return;
-    setHistory((items) => {
-      const key = result.runId ?? result.finishedAt;
-      if (items.some((item) => (item.result.runId ?? item.result.finishedAt) === key))
-        return items;
-      return [
-        { result, task: submittedTask.current ?? session?.taskLabel ?? "Browser task" },
-        ...items,
-      ].slice(0, 12);
-    });
+    const task = submittedTask.current ?? session?.taskLabel ?? "Browser task";
+    setHistory((current) => addReceipts(current, [{ result, task }]));
   }, [result, session?.taskLabel]);
+
+  useEffect(() => {
+    if (history.length) void saveReceipts(history);
+  }, [history]);
 
   useEffect(() => {
     if (snapshot.pendingApproval) {
@@ -69,10 +74,17 @@ function App() {
 
   useEffect(() => {
     const element = scrollArea.current;
-    if (element && element.scrollHeight - element.scrollTop - element.clientHeight < 240) {
+    if (!element || !active) return;
+    if (element.scrollHeight - element.scrollTop - element.clientHeight < 240) {
       element.scrollTo?.({ top: element.scrollHeight, behavior: "instant" });
     }
-  }, [events.length, currentResult, snapshot.pendingApproval]);
+  }, [active, events.length, snapshot.pendingApproval]);
+
+  const finishedAt = currentResult?.finishedAt;
+  useEffect(() => {
+    // The log folds when a task ends, so the answer starts near the top.
+    if (finishedAt) scrollArea.current?.scrollTo?.({ top: 0, behavior: "instant" });
+  }, [finishedAt]);
 
   useEffect(() => {
     if (view !== "thread") pageHeading.current?.focus();
@@ -196,9 +208,7 @@ function App() {
         <div hidden={view !== "thread"} className="thread-view">
           {selectedReceipt && !active ? (
             <div className="tape">
-              <article className="user-message" aria-label="Your task">
-                <p>{selectedReceipt.task}</p>
-              </article>
+              <OrderLine task={selectedReceipt.task} />
               <ResultCard
                 key={selectedReceipt.result.finishedAt}
                 result={selectedReceipt.result}
@@ -208,10 +218,9 @@ function App() {
             </div>
           ) : showRun ? (
             <div className="tape">
-              <article className="user-message" aria-label="Your task">
-                <p>{session?.taskLabel}</p>
-              </article>
+              <OrderLine key={runKey} task={session?.taskLabel ?? ""} />
               <ActionTimeline
+                key={`steps-${session?.runId ?? ""}`}
                 events={events}
                 status={session?.status}
                 busy={busy}
@@ -272,7 +281,7 @@ function App() {
         {view === "history" && (
           <section className="history-list" aria-label="Recent tasks">
             <p className="footnote">
-              Recent results from this panel session. Closing the panel clears this list.
+              Your last 12 results. They stay in memory and are cleared when Chrome closes.
             </p>
             {history.length === 0 ? (
               <div className="history-empty">
@@ -283,7 +292,7 @@ function App() {
             ) : (
               history.map((receipt) => (
                 <button
-                  key={receipt.result.runId ?? receipt.result.finishedAt}
+                  key={receiptKey(receipt)}
                   className="history-item"
                   onClick={() => {
                     setSelectedReceipt(receipt);

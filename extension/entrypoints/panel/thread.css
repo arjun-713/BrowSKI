@@ -20,6 +20,17 @@
     overflow-wrap: anywhere;
 }
 
+.user-message .is-clamped {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+}
+.user-message .text-button {
+    margin-top: 4px;
+    font-size: 12px;
+}
+
 /* Run heading */
 .run-block {
     padding-top: 14px;
@@ -58,6 +69,10 @@
 .steps-toggle {
     margin: 6px 0 0 34px;
     font-size: 12px;
+}
+.run-heading .steps-toggle {
+    flex: none;
+    margin: 0;
 }
 .run-starting {
     margin: 12px 0 0 34px;
@@ -290,10 +305,55 @@
 .answer-text > * + * {
     margin-top: 10px;
 }
+.answer-text p,
+.answer-text li {
+    white-space: pre-line;
+}
+.answer-text h3 {
+    font-size: 15px;
+    font-weight: 620;
+    line-height: 1.35;
+    text-wrap: balance;
+}
+.answer-text * + h3 {
+    margin-top: 20px;
+}
+.answer-text h3 + * {
+    margin-top: 6px;
+}
 .answer-text ul,
 .answer-text ol {
     margin-bottom: 0;
     padding-left: 20px;
+}
+.answer-text ol {
+    padding-left: 26px;
+}
+.answer-text li::marker {
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+.answer-text li > ul,
+.answer-text li > ol {
+    margin-top: 4px;
+}
+.answer-text code {
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--soft);
+    font: 13px/1.5 var(--mono);
+}
+.answer-text pre {
+    overflow-x: auto;
+    padding: 10px 12px;
+    border-radius: var(--radius-control);
+    background: var(--soft);
+    font: 12px/1.5 var(--mono);
+}
+.answer-text pre code {
+    padding: 0;
+    background: none;
+    font: inherit;
 }
 .answer-text li + li {
     margin-top: 4px;
@@ -329,8 +389,19 @@
 .answer-table td {
     text-align: left;
 }
+.answer-table th,
+.answer-table td {
+    min-width: 68px;
+    overflow-wrap: normal;
+}
+.answer-table th {
+    vertical-align: bottom;
+}
 .answer-table .numeric {
+    min-width: 0;
     text-align: right;
+}
+.answer-table td.numeric {
     white-space: nowrap;
 }
 

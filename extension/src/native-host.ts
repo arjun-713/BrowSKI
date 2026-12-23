@@ -18,9 +18,9 @@ import {
   type PendingApproval,
   type TimelineEvent,
 } from "./protocol";
+import { boundTimeline } from "./timeline";
 
 const NATIVE_HOST_NAME = "com.browski.runtime";
-const MAX_TIMELINE_EVENTS = 80;
 const HOST_HANDSHAKE_TIMEOUT_MS = 10_000;
 
 type NativeHostDependencies = {
@@ -289,13 +289,13 @@ export class NativeHostController {
     this.activeRunId = session?.runId ?? events.at(-1)?.runId ?? null;
     snapshot.protocolReady = true;
     this.clearHandshakeTimer();
-    snapshot.events = events
-      .filter(
+    snapshot.events = boundTimeline(
+      events.filter(
         (event) =>
           (!this.activeRunId || event.runId === this.activeRunId) &&
           (event.type === undefined || isKnownRuntimeEventType(event.type)),
-      )
-      .slice(-MAX_TIMELINE_EVENTS);
+      ),
+    );
     snapshot.pendingApproval = pendingApproval;
     if (snapshot.attachment && snapshot.attachment.sessionId !== session?.sessionId) {
       void this.dependencies.detachOwnedTab(
@@ -364,7 +364,7 @@ export class NativeHostController {
     if (this.activeRunId && value.runId !== this.activeRunId) return;
     if (value.sequence <= this.sequence) return;
     this.sequence = value.sequence;
-    snapshot.events = [...snapshot.events, value].slice(-MAX_TIMELINE_EVENTS);
+    snapshot.events = boundTimeline([...snapshot.events, value]);
     publishSnapshot();
   }
 
@@ -454,7 +454,7 @@ export class NativeHostController {
         detail: payload.summary,
         status,
       };
-      snapshot.events = [...snapshot.events, event].slice(-MAX_TIMELINE_EVENTS);
+      snapshot.events = boundTimeline([...snapshot.events, event]);
       this.sequence += 1;
     }
     publishSnapshot();

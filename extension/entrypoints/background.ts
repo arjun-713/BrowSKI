@@ -9,6 +9,7 @@ import { StartupGate, withStartupTimeout } from "../src/startup-gate";
 import { createActivityPublisher, pageActivity } from "../src/page-activity";
 import { canStartTask } from "../src/run-controls";
 import type { ExtensionSnapshot } from "../src/protocol";
+import { toolbarBadge } from "../src/toolbar-badge";
 
 const ATTACHMENT_STORAGE_KEY = "browserAttachment";
 const OWNED_TABS_STORAGE_KEY = "ownedBrowserTabs";
@@ -124,8 +125,24 @@ function sendToPanel(): void {
   }
 }
 
+let badgeText = "";
+let seenResult: string | undefined;
+
+/** Tell the user from the toolbar when a long task needs them or has ended. */
+function updateToolbarBadge(): void {
+  const result = snapshot.lastResult?.finishedAt;
+  if (panelPorts.size > 0) seenResult = result;
+  const badge = toolbarBadge(snapshot, result !== seenResult);
+  if (badge.text === badgeText) return;
+  badgeText = badge.text;
+  void chrome.action.setBadgeBackgroundColor({ color: "#ff7a1a" });
+  void chrome.action.setBadgeText({ text: badge.text });
+  void chrome.action.setTitle({ title: badge.title });
+}
+
 function publishSnapshot(): void {
   sendToPanel();
+  updateToolbarBadge();
   publishActivity(snapshot, ownedTabs.snapshot(), agentRelay.leasedTabs());
 }
 
@@ -377,6 +394,7 @@ export default defineBackground(() => {
     panelPorts.add(port);
     port.onDisconnect.addListener(() => panelPorts.delete(port));
     port.postMessage({ type: PANEL_CHANNEL, snapshot: { ...snapshot } });
+    updateToolbarBadge();
   });
 
   chrome.runtime.onMessage.addListener(

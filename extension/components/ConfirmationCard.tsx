@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { PendingApproval } from "../src/protocol";
 import { Icon } from "./Icon";
-import { pageHost } from "./display";
+import { formatCountdown, formatDuration, pageHost } from "./display";
 
 function safeDetail(approval: PendingApproval, key: string): string {
   const value = approval.details?.[key];
@@ -70,10 +70,12 @@ export function ConfirmationCard({
           className="approval-countdown"
           role="timer"
           aria-label={
-            expired ? "Approval expired" : `Approval expires in ${remaining} seconds`
+            expired
+              ? "Approval expired"
+              : `Approval expires in ${formatDuration(remaining * 1000)}`
           }
         >
-          {expired ? "Expired" : `${remaining}s`}
+          {expired ? "Expired" : formatCountdown(remaining)}
         </span>
       </div>
       <div className="approval-drain" aria-hidden="true">

@@ -31,7 +31,7 @@ export function EngineSettingsFields({
       </select>
       <p className="footnote">
         {settings.engine === "general"
-          ? "Works in your current Chrome tab with your existing logins. Send starts the task; risky actions need your approval."
+          ? "Works in your current Chrome tab with your existing logins. Risky actions need your approval. When Laya is installed, it finds links on this computer, which saves OpenAI calls."
           : settings.engine === "fast"
             ? "Local Laya handles bounded browser tasks in a separate task browser."
             : "The retained Legacy runtime requires an explicit tab attachment under Advanced."}

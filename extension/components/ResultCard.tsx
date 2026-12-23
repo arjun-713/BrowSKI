@@ -1,122 +1,8 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import type { TaskResult } from "../src/protocol";
+import { AnswerText } from "./AnswerText";
 import { Icon } from "./Icon";
-import { formatDuration } from "./display";
-
-function safeLink(value: string): string | null {
-  try {
-    const url = new URL(value);
-    if (["https:", "http:"].includes(url.protocol) && !url.username && !url.password)
-      return url.href;
-  } catch {
-    // Incomplete links stay readable as plain text.
-  }
-  return null;
-}
-
-function inlineText(text: string): ReactNode[] {
-  return text
-    .split(/(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>]+|\*\*[^*\n]+\*\*)/g)
-    .map((part, index) => {
-      const markdown = part.match(/^\[([^\]]+)\]\((.+)\)$/);
-      const candidate = markdown?.[2] ?? part.replace(/[.,;]+$/, "");
-      const href = safeLink(candidate);
-      if (href)
-        return (
-          <a key={index} href={href} target="_blank" rel="noopener noreferrer">
-            {markdown?.[1] ?? candidate}
-          </a>
-        );
-      if (part.startsWith("**") && part.endsWith("**"))
-        return <strong key={index}>{part.slice(2, -2)}</strong>;
-      return part;
-    });
-}
-
-const TABLE_ROW = /^\s*\|.*\|\s*$/;
-const TABLE_RULE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
-
-function tableCells(line: string): string[] {
-  return line
-    .trim()
-    .replace(/^\|/, "")
-    .replace(/\|$/, "")
-    .split("|")
-    .map((cell) => cell.trim());
-}
-
-/** A GitHub-style pipe table: header row, rule row, body rows. */
-function AnswerTable({ lines }: { lines: string[] }) {
-  const header = tableCells(lines[0]);
-  const alignments = tableCells(lines[1]).map((rule) =>
-    rule.endsWith(":") ? "right" : "left",
-  );
-  const rows = lines.slice(2).map(tableCells);
-  return (
-    <div className="answer-table-wrap">
-      <table className="answer-table">
-        <thead>
-          <tr>
-            {header.map((cell, index) => (
-              <th
-                key={index}
-                className={alignments[index] === "right" ? "numeric" : undefined}
-              >
-                {inlineText(cell)}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row, rowIndex) => (
-            <tr key={rowIndex}>
-              {header.map((_, index) => (
-                <td
-                  key={index}
-                  className={alignments[index] === "right" ? "numeric" : undefined}
-                >
-                  {inlineText(row[index] ?? "")}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-export function AnswerText({ text }: { text: string }) {
-  return (
-    <div className="answer-text">
-      {text.split(/\n\s*\n/).map((block, index) => {
-        const lines = block.split("\n").filter((line) => line.trim());
-        if (lines.length >= 2 && TABLE_ROW.test(lines[0]) && TABLE_RULE.test(lines[1])) {
-          return <AnswerTable key={index} lines={lines} />;
-        }
-        if (lines.every((line) => /^\s*[-*]\s+/.test(line))) {
-          return (
-            <ul key={index}>
-              {lines.map((line, i) => (
-                <li key={i}>{inlineText(line.replace(/^\s*[-*]\s+/, ""))}</li>
-              ))}
-            </ul>
-          );
-        }
-        if (lines.every((line) => /^\s*\d+\.\s+/.test(line))) {
-          return (
-            <ol key={index}>
-              {lines.map((line, i) => (
-                <li key={i}>{inlineText(line.replace(/^\s*\d+\.\s+/, ""))}</li>
-              ))}
-            </ol>
-          );
-        }
-        return <p key={index}>{inlineText(block)}</p>;
-      })}
-    </div>
-  );
-}
+import { formatDuration, formatTokens } from "./display";
 
 const OUTCOME_LABELS: Partial<Record<TaskResult["outcome"], string>> = {
   partially_completed: "Partially completed",
@@ -125,6 +11,21 @@ const OUTCOME_LABELS: Partial<Record<TaskResult["outcome"], string>> = {
   stopped: "Stopped",
   cancelled: "Stopped",
 };
+
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+function statLine(stats: NonNullable<TaskResult["stats"]>): string {
+  return [
+    plural(stats.steps, "step"),
+    plural(stats.actions, "action"),
+    plural(stats.modelCalls, "model call"),
+    ...(stats.localDecisions ? [`${stats.localDecisions} by Laya`] : []),
+    ...(stats.tokens ? [formatTokens(stats.tokens)] : []),
+    formatDuration(stats.durationMs),
+  ].join(" · ");
+}
 
 export function ResultCard({
   result,
@@ -167,12 +68,7 @@ export function ResultCard({
       <div className="receipt-footer">
         {result.stats && (
           <p className="result-stats" aria-label="Run statistics">
-            {[
-              `${result.stats.steps} steps`,
-              `${result.stats.actions} actions`,
-              `${result.stats.modelCalls} model calls`,
-              formatDuration(result.stats.durationMs),
-            ].join(" · ")}
+            {statLine(result.stats)}
           </p>
         )}
         <div className="result-actions">
