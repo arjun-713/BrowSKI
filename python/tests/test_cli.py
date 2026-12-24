@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 import typer
+from rich.text import Text
 from typer.testing import CliRunner
 
 from browser_agent.cli.config import (
@@ -42,9 +43,11 @@ def test_resume_cli_exposes_sqlite_and_confirmation_options() -> None:
     result = CliRunner().invoke(app, ["resume", "--help"])
 
     assert result.exit_code == 0
-    assert "checkpoint database" in result.stdout
-    assert "--approve" in result.stdout
-    assert "--deny" in result.stdout
+    # Typer colours help on GitHub Actions, which splits option names.
+    help_text = Text.from_ansi(result.stdout).plain
+    assert "checkpoint database" in help_text
+    assert "--approve" in help_text
+    assert "--deny" in help_text
 
 
 def test_serve_starts_authenticated_bridge_and_reports_task_support(
@@ -291,8 +294,9 @@ def test_doctor_help_is_available_without_provider_activity() -> None:
     result = CliRunner().invoke(app, ["doctor", "--help"])
 
     assert result.exit_code == 0
-    assert "local BROWSKI prerequisites" in result.stdout
-    assert "--config" in result.stdout
+    help_text = Text.from_ansi(result.stdout).plain
+    assert "local BROWSKI prerequisites" in help_text
+    assert "--config" in help_text
 
 
 def test_config_command_reports_policy_without_leaking_provider_key(
